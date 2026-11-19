@@ -98,6 +98,7 @@ impl XrFov {
 
         Some(Mat4::from_cols(
             Vec4::new(2.0 / width, 0.0, 0.0, 0.0),
+            // D3D12 uses OpenXR's positive-Y-up clip-space convention.
             Vec4::new(0.0, 2.0 / height, 0.0, 0.0),
             Vec4::new(
                 (r + l) / width,

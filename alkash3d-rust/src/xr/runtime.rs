@@ -266,7 +266,10 @@ where
     };
     let mut engine = AlkashEngine::new(width, height);
     engine.set_graphics_settings(GraphicsSettings {
-        msaa: false,
+        // TAA history is shared by sequential eye renders and would ghost in
+        // VR.  Use hardware MSAA instead: it resolves every eye independently
+        // and keeps diagonal geometry stable while the headset moves.
+        msaa: true,
         ssao: false,
         bloom: false,
         volumetric: false,
@@ -275,16 +278,6 @@ where
     });
     engine.init_for_xr(luid, D3D_FEATURE_LEVEL(requirements.min_feature_level))?;
     engine.process_messages();
-    let renderer_size = engine
-        .renderer
-        .as_ref()
-        .map(|renderer| (renderer.width, renderer.height));
-    if renderer_size != Some((width, height)) {
-        return Err(format!(
-            "XR mirror size mismatch: expected {width}x{height}, got {renderer_size:?}"
-        )
-        .into());
-    }
     engine.set_xr_alpha_blend(blend == xr::EnvironmentBlendMode::ALPHA_BLEND || use_fb_passthrough);
     engine.set_clear_color(0.0, 0.0, 0.0, if ar { 0.0 } else { 1.0 });
     let mut state = setup(engine)?;
@@ -302,8 +295,17 @@ where
     // level; both COM objects remain alive until the session is dropped.
     let (session, mut frame_waiter, mut frame_stream) =
         unsafe { instance.create_session::<xr::D3D12>(system, &graphics)? };
-    let space =
-        session.create_reference_space(xr::ReferenceSpaceType::LOCAL, xr::Posef::IDENTITY)?;
+    // SteamVR reports this headset's LOCAL camera basis with its image axes
+    // rotated by 180 degrees.  Put that conversion in the reference space so
+    // locate_views, controller actions, and composition-layer poses all use
+    // one coherent coordinate system.
+    let space = session.create_reference_space(
+        xr::ReferenceSpaceType::LOCAL,
+        xr::Posef {
+            orientation: xr::Quaternionf { x: 0.0, y: 0.0, z: 1.0, w: 0.0 },
+            position: xr::Vector3f { x: 0.0, y: 0.0, z: 0.0 },
+        },
+    )?;
     let controllers = ControllerActions::new(&instance, &session)?;
     // The creation flag starts both objects without calling Passthrough::start,
     // which is implemented incorrectly in openxr 0.22 (it calls pause).
@@ -323,8 +325,8 @@ where
     };
     let formats = session.enumerate_swapchain_formats()?;
     let format = [
-        DXGI_FORMAT_R8G8B8A8_UNORM_SRGB.0 as u32,
         DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32,
+        DXGI_FORMAT_R8G8B8A8_UNORM_SRGB.0 as u32,
     ]
     .into_iter()
     .find(|format| formats.contains(format))
@@ -461,6 +463,8 @@ fn run<S: XrEngineOwner>(
 ) -> Result<(), Box<dyn Error>> {
     let mut events = xr::EventDataBuffer::new();
     let mut running = false;
+    let mut first_frame_logged = false;
+    let mut origin_recentered = false;
     let mut previous_time = std::time::Instant::now();
     let mut body_yaw = 0.0f32;
     loop {
@@ -473,18 +477,26 @@ fn run<S: XrEngineOwner>(
         }
         while let Some(event) = instance.poll_event(&mut events)? {
             match event {
-                xr::Event::SessionStateChanged(change) => match change.state() {
+                xr::Event::SessionStateChanged(change) => {
+                    println!("[XR] Session state: {:?}", change.state());
+                    match change.state() {
                     xr::SessionState::READY => {
+                        println!("[XR] Session ready; beginning stereo session");
                         session.begin(VIEW_TYPE)?;
                         running = true;
                     }
                     xr::SessionState::STOPPING => {
+                        println!("[XR] Session stopping");
                         session.end()?;
                         running = false;
                     }
-                    xr::SessionState::EXITING | xr::SessionState::LOSS_PENDING => return Ok(()),
+                    xr::SessionState::EXITING | xr::SessionState::LOSS_PENDING => {
+                        println!("[XR] Session exiting");
+                        return Ok(());
+                    }
                     _ => {}
-                },
+                    }
+                }
                 xr::Event::InstanceLossPending(_) => return Ok(()),
                 _ => {}
             }
@@ -493,8 +505,14 @@ fn run<S: XrEngineOwner>(
             std::thread::sleep(Duration::from_millis(20));
             continue;
         }
+        if !first_frame_logged {
+            println!("[XR] Waiting for first frame");
+        }
         let frame = frame_waiter.wait()?;
         frame_stream.begin()?;
+        if !first_frame_logged {
+            println!("[XR] First frame received (should_render={})", frame.should_render);
+        }
         if !frame.should_render {
             frame_stream.end(frame.predicted_display_time, blend, &[])?;
             continue;
@@ -508,6 +526,48 @@ fn run<S: XrEngineOwner>(
         {
             frame_stream.end(frame.predicted_display_time, blend, &[])?;
             continue;
+        }
+        if !origin_recentered {
+            // OpenXR LOCAL space can start at an arbitrary room position and
+            // heading. Anchor the authored game camera to the player's actual
+            // first head pose, otherwise a small demo scene may be behind or
+            // outside the view frustum on startup.
+            let (camera_position, camera_forward) = {
+                let camera = &state.xr_engine_mut().camera;
+                (camera.position, (camera.target - camera.position).normalize_or_zero())
+            };
+            let authored_yaw = (-camera_forward.x).atan2(-camera_forward.z);
+            let first_pose = views[0].pose;
+            let head_orientation = Quat::from_xyzw(
+                first_pose.orientation.x,
+                first_pose.orientation.y,
+                first_pose.orientation.z,
+                first_pose.orientation.w,
+            );
+            let head_forward = head_orientation * Vec3::NEG_Z;
+            let head_up = head_orientation * Vec3::Y;
+            let head_yaw = (-head_forward.x).atan2(-head_forward.z);
+            body_yaw = authored_yaw - head_yaw;
+            let body_rotation = Quat::from_rotation_y(body_yaw);
+            let head_center = Vec3::new(
+                (views[0].pose.position.x + views[1].pose.position.x) * 0.5,
+                (views[0].pose.position.y + views[1].pose.position.y) * 0.5,
+                (views[0].pose.position.z + views[1].pose.position.z) * 0.5,
+            );
+            tracking_origin = camera_position - body_rotation * head_center;
+            origin_recentered = true;
+            println!(
+                "[XR] Recentered world: origin=({:.2}, {:.2}, {:.2}), yaw={:.1} deg",
+                tracking_origin.x,
+                tracking_origin.y,
+                tracking_origin.z,
+                body_yaw.to_degrees(),
+            );
+            println!(
+                "[XR] Initial HMD basis: forward=({:.3}, {:.3}, {:.3}), up=({:.3}, {:.3}, {:.3})",
+                head_forward.x, head_forward.y, head_forward.z,
+                head_up.x, head_up.y, head_up.z,
+            );
         }
         let body_rotation = Quat::from_rotation_y(body_yaw);
         let tracked = std::array::from_fn(|i| {
@@ -530,7 +590,7 @@ fn run<S: XrEngineOwner>(
                 height: height as _,
             },
         };
-        for (eye, view) in eyes.iter_mut().zip(&views) {
+        for (eye_index, (eye, view)) in eyes.iter_mut().zip(&views).enumerate() {
             let index = eye.swapchain.acquire_image()? as usize;
             eye.swapchain.wait_image(xr::Duration::INFINITE)?;
             let raw = eye.images[index] as *mut c_void;
@@ -567,6 +627,7 @@ fn run<S: XrEngineOwner>(
                 .projection_matrix(near, far)
                 .ok_or("invalid OpenXR projection")?;
             let engine = state.xr_engine_mut();
+            engine.set_taa_view_index(eye_index + 1);
             engine.camera.position = pose.position;
             engine.camera.target = engine.camera.position + pose.orientation * Vec3::NEG_Z;
             engine.camera.up = pose.orientation * Vec3::Y;
@@ -578,6 +639,38 @@ fn run<S: XrEngineOwner>(
             engine.set_xr_output_target(None)?;
             eye.swapchain.release_image()?;
             render_result?;
+        }
+        // Present a third, monoscopic render to the ordinary D3D12 swapchain
+        // after both eye images have been submitted. Use the midpoint of the
+        // two eye poses and clear the asymmetric XR projection first; keeping
+        // the last eye's OpenXR matrix here stretches the desktop mirror to
+        // the headset's per-eye aspect ratio instead of the monitor window.
+        {
+            let engine = state.xr_engine_mut();
+            engine.set_taa_view_index(0);
+            engine.set_xr_output_target(None)?;
+            let body_rotation = Quat::from_rotation_y(body_yaw);
+            let head_center = Vec3::new(
+                (views[0].pose.position.x + views[1].pose.position.x) * 0.5,
+                (views[0].pose.position.y + views[1].pose.position.y) * 0.5,
+                (views[0].pose.position.z + views[1].pose.position.z) * 0.5,
+            );
+            let head_orientation = Quat::from_xyzw(
+                views[0].pose.orientation.x,
+                views[0].pose.orientation.y,
+                views[0].pose.orientation.z,
+                views[0].pose.orientation.w,
+            );
+            let mirror_orientation = body_rotation * head_orientation;
+            engine.camera.position = tracking_origin + body_rotation * head_center;
+            engine.camera.target = engine.camera.position + mirror_orientation * Vec3::NEG_Z;
+            engine.camera.up = mirror_orientation * Vec3::Y;
+            engine.camera.clear_xr_matrices();
+            engine.render_frame()?;
+        }
+        if !first_frame_logged {
+            println!("[XR] First stereo frame rendered and submitted");
+            first_frame_logged = true;
         }
         let layer_views: Vec<_> = views
             .iter()

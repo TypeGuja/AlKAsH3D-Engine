@@ -40,15 +40,37 @@ impl AlkashEngine {
 
             RegisterClassA(&wc);
 
+            // The OpenXR mirror is rendered with an eye's asymmetric FOV.
+            // Its client area must therefore keep the exact eye aspect ratio:
+            // a resizable framed window changes only the output surface and
+            // visibly stretches the mirror image.
+            let style = if self.xr_window {
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+            } else {
+                WS_OVERLAPPEDWINDOW
+            };
+            let mut window_rect = RECT {
+                left: 0,
+                top: 0,
+                right: self.width as i32,
+                bottom: self.height as i32,
+            };
+            if self.xr_window {
+                AdjustWindowRectEx(&mut window_rect, style, false, WINDOW_EX_STYLE::default())?;
+            }
             let hwnd = CreateWindowExA(
                 WINDOW_EX_STYLE::default(),
                 PCSTR(window_class),
-                PCSTR(b"Alkash3D Engine - DirectX 12\0".as_ptr()),
-                if self.xr_window { WS_POPUP } else { WS_OVERLAPPEDWINDOW },
+                PCSTR(if self.xr_window {
+                    b"Alkash3D VR Mirror\0".as_ptr()
+                } else {
+                    b"Alkash3D Engine - DirectX 12\0".as_ptr()
+                }),
+                style,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
-                self.width as i32,
-                self.height as i32,
+                window_rect.right - window_rect.left,
+                window_rect.bottom - window_rect.top,
                 None,
                 None,
                 Some(HINSTANCE::from(hinstance)),

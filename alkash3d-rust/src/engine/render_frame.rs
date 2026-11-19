@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Direct3D::D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::DXGI_PRESENT;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use crate::STATE;
 use crate::buffer::Buffer;
@@ -30,6 +30,8 @@ use super::{
     OCCLUDER_MIN_WORLD_RADIUS, OCCLUDER_INSCRIBE_FACTOR,
     NEXT_FENCE_VALUE, wait_for_fence,
 };
+
+static XR_DRAW_DIAGNOSTIC_PRINTED: AtomicBool = AtomicBool::new(false);
 
 
 // ДОБАВЛЕНО (замер производительности по прямому запросу — 20 FPS на карте Самары):
@@ -659,9 +661,7 @@ impl AlkashEngine {
     pub fn set_xr_output_target(&mut self, target: Option<ID3D12Resource>) -> Result<()> {
         if let Some(resource) = &target {
             let desc = unsafe { resource.GetDesc() };
-            if desc.Width != self.width as u64
-                || desc.Height != self.height
-                || ![
+            if ![
                     windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM,
                     windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
                     windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_TYPELESS,
@@ -671,6 +671,23 @@ impl AlkashEngine {
             {
                 return Err(Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG));
             }
+            let device = crate::get_device()?;
+            let rtv_size = self.renderer.as_ref().ok_or_else(|| Error::from_hresult(E_FAIL))?.rtv_size;
+            let heap = crate::heap::DescriptorHeap::create_rtv_heap(1)?;
+            let rtv = crate::heap::DescriptorHeap::get_cpu_handle(&heap, 0, rtv_size);
+            let desc = D3D12_RENDER_TARGET_VIEW_DESC {
+                Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM,
+                ViewDimension: D3D12_RTV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D12_RENDER_TARGET_VIEW_DESC_0 {
+                    Texture2D: D3D12_TEX2D_RTV { MipSlice: 0, PlaneSlice: 0 },
+                },
+            };
+            unsafe { device.CreateRenderTargetView(resource, Some(&desc), rtv); }
+            self.xr_output_rtv = Some(rtv);
+            self.xr_output_rtv_heap = Some(heap);
+        } else {
+            self.xr_output_rtv = None;
+            self.xr_output_rtv_heap = None;
         }
         self.xr_output_target = target;
         Ok(())
@@ -1562,26 +1579,27 @@ impl AlkashEngine {
 
             let view = self.camera.view_matrix();
             let mut proj = self.camera.projection_matrix();
+            let taa_slot = self.taa_view_index.min(2);
             // ДОБАВЛЕНО (TAA): проекция со сдвигом этого кадра на долю пикселя.
             // ИЗМЕНЕНО (TAAU): кадр меньше экрана собирает только TAA — тогда он
             // работает и при выключенном `self.taa`.
-            if (self.taa || upscaling) && !self.taa_unavailable {
+            if (self.taa || upscaling) && !self.taa_unavailable[taa_slot] {
                 let msaa = self.msaa_samples > 1;
-                if !self.taa_state.as_ref().is_some_and(|t| t.matches(render_w, render_h, self.width, self.height, msaa)) {
+                if !self.taa_state[taa_slot].as_ref().is_some_and(|t| t.matches(render_w, render_h, self.width, self.height, msaa)) {
                     // старую историю может ещё читать кадр в полёте (ресайз окна)
-                    if self.taa_state.is_some() {
+                    if self.taa_state[taa_slot].is_some() {
                         self.wait_for_all_frames_idle_before_realloc();
                     }
-                    self.taa_state = None;
+                    self.taa_state[taa_slot] = None;
                     match super::taa::Taa::new(render_w, render_h, self.width, self.height, msaa) {
-                        Ok(t) => self.taa_state = Some(t),
+                        Ok(t) => self.taa_state[taa_slot] = Some(t),
                         Err(e) => {
-                            eprintln!("[TAA] недоступно: {:?}", e);
-                            self.taa_unavailable = true;
+                            eprintln!("[TAA] недоступно для view {}: {:?}", taa_slot, e);
+                            self.taa_unavailable[taa_slot] = true;
                         }
                     }
                 }
-                if let Some(t) = &self.taa_state {
+                if let Some(t) = &self.taa_state[taa_slot] {
                     proj = t.jittered(proj);
                 }
             }
@@ -1630,6 +1648,18 @@ impl AlkashEngine {
             let jobs = opaque_jobs;
             perf_main_draws = jobs.len();
             perf_main_tris = jobs.iter().map(|j| self.meshes[j.mesh_index].index_count as u64 / 3).sum();
+            if self.xr_output_target.is_some()
+                && !XR_DRAW_DIAGNOSTIC_PRINTED.swap(true, Ordering::Relaxed)
+            {
+                println!(
+                    "[XR] Draw diagnostic: instances={}, visible_draws={}, camera=({:.2}, {:.2}, {:.2})",
+                    self.mesh_instances.len(),
+                    jobs.len(),
+                    camera_pos_for_lod.x,
+                    camera_pos_for_lod.y,
+                    camera_pos_for_lod.z,
+                );
+            }
 
             self.poll_occluder_readback();
             let mut occluder_instance_data: Vec<f32> = Vec::new();
@@ -2465,7 +2495,7 @@ impl AlkashEngine {
             // taa_cs.hlsl) — tonemap тогда его не трогает (ao_in_taa).
             let mut ao_in_taa = false;
             if self.taa || upscaling {
-                if let Some(t) = self.taa_state.as_mut() {
+                if let Some(t) = self.taa_state[taa_slot].as_mut() {
                     let depth_state = if self.depth_stencil_is_srv { D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE } else { D3D12_RESOURCE_STATE_DEPTH_WRITE };
                     let ao = match (&self.ssao_texture, self.graphics_settings.ssao && self.ssao_is_srv) {
                         (Some(ssao), true) => Some((&renderer.ambient_resolved.resource, &ssao.resource)),
@@ -2474,7 +2504,7 @@ impl AlkashEngine {
                     ao_in_taa = ao.is_some();
                     t.record(&cmd_list, &renderer.hdr_resolved.resource, &renderer.depth_stencil, depth_state, self.taa_view_proj, ao, &renderer.post_hdr().resource);
                 }
-            } else if let Some(t) = self.taa_state.as_mut() {
+            } else if let Some(t) = self.taa_state[taa_slot].as_mut() {
                 t.reset();
             }
             // ДОБАВЛЕНО (замер экспозиции): по готовому (сглаженному) HDR-кадру.
@@ -2681,25 +2711,41 @@ impl AlkashEngine {
                 super::gpu_timer::mark(&cmd_list, frame_index, 10);
             }
             let back_buffer_resource = &renderer.back_buffers[real_back_buffer_index].resource;
+            let direct_xr = self.xr_output_target.is_some();
+            let output_rtv = if direct_xr {
+                self.xr_output_rtv.ok_or_else(|| Error::from_hresult(E_FAIL))?
+            } else {
+                let barriers_before = [Self::transition_barrier(
+                    back_buffer_resource,
+                    D3D12_RESOURCE_STATE_PRESENT,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                )];
+                cmd_list.ResourceBarrier(&barriers_before);
+                for b in barriers_before {
+                    Self::drop_transition_barrier(b);
+                }
+                renderer.render_target_views[real_back_buffer_index]
+            };
+            cmd_list.OMSetRenderTargets(1, Some(&output_rtv), false, None);
 
-            let barriers_before = [Self::transition_barrier(
-                back_buffer_resource,
-                D3D12_RESOURCE_STATE_PRESENT,
-                D3D12_RESOURCE_STATE_RENDER_TARGET,
-            )];
-            cmd_list.ResourceBarrier(&barriers_before);
-            for b in barriers_before {
-                Self::drop_transition_barrier(b);
-            }
-
-            let back_buffer_rtv = renderer.render_target_views[real_back_buffer_index];
-            cmd_list.OMSetRenderTargets(1, Some(&back_buffer_rtv), false, None);
-
+            // XR swapchain images use the per-eye dimensions recommended by
+            // the runtime. The desktop mirror window can have a different
+            // client size (for example, when the headset's eye image is taller
+            // than the monitor), so scale the final tonemap pass to the active
+            // output target instead of clipping it to the window dimensions.
+            let (output_width, output_height) = self
+                .xr_output_target
+                .as_ref()
+                .map(|resource| {
+                    let desc = unsafe { resource.GetDesc() };
+                    (desc.Width as u32, desc.Height)
+                })
+                .unwrap_or((self.width, self.height));
             let viewport = D3D12_VIEWPORT {
                 TopLeftX: 0.0,
                 TopLeftY: 0.0,
-                Width: self.width as f32,
-                Height: self.height as f32,
+                Width: output_width as f32,
+                Height: output_height as f32,
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             };
@@ -2707,8 +2753,8 @@ impl AlkashEngine {
             let scissor = RECT {
                 left: 0,
                 top: 0,
-                right: self.width as i32,
-                bottom: self.height as i32,
+                right: output_width as i32,
+                bottom: output_height as i32,
             };
             cmd_list.RSSetScissorRects(&[scissor]);
 
@@ -2719,41 +2765,46 @@ impl AlkashEngine {
             cmd_list.SetDescriptorHeaps(&srv_heaps);
             cmd_list.SetGraphicsRootDescriptorTable(0, renderer.hdr_srv_gpu);
 
-            if let Some(settings) = &self.light_global_settings {
-                if let Some(cb) = &self.tonemap_constant_buffer {
-                    // ДОБАВЛЕНО (хроматическая адаптация): строки матрицы 3x3 в b0 после exposure/bloom.
-                    self.lens_frame = self.lens_frame.wrapping_add(1);
-                    let a = chromatic_adaptation(self.white_point);
-                    let (vignette, aspect) = if self.lens.vignetting { ((self.camera.fov * 0.5).tan(), self.camera.aspect) } else { (0.0, 1.0) };
-                    // локальная экспозиция: к чему подтягивать — средняя яркость
-                    // кадра после экспозиции (по замеру), без замера — средне-серый
-                    let local_on = self.lens.local_exposure > 0.0 && self.local_exposure_state.is_some();
-                    let local_key = self.metering_state.as_ref().and_then(|m| m.last).map(|l| l * settings.exposure).unwrap_or(0.18);
-                    // размытие в движении: матрицы кадра и прошлого, обе без сдвига TAA
-                    let mb_vp = self.camera.projection_matrix() * self.camera.view_matrix();
-                    let mb_prev = self.motion_prev_view_proj.unwrap_or(mb_vp);
-                    self.motion_prev_view_proj = Some(mb_vp);
-                    let mb_on = self.lens.motion_blur > 0.0 && renderer.depth_stencil.sample_count == 1 && self.depth_stencil_is_srv;
-                    let tonemap_data: [f32; 60] = [
-                        settings.exposure, settings.bloom_intensity, vignette, aspect,
-                        a[0][0], a[0][1], a[0][2], self.lens.sensor_noise,
-                        a[1][0], a[1][1], a[1][2], (self.lens_frame % 4096) as f32,
-                        a[2][0], a[2][1], a[2][2], if self.lens.aces_full { 1.0 } else { 0.0 },
-                        self.lens.vision_cd_per_unit, self.lens.distortion, self.lens.chromatic_aberration, if self.xr_alpha_blend { 1.0 } else { 0.0 },
-                        if local_on { self.lens.local_exposure } else { 0.0 }, local_key, if ao_in_taa { 1.0 } else { 0.0 }, 0.0,
-                        // mbInvViewProj, mbPrevViewProj (по столбцам — как у остальных
-                        // матриц движка), mbParams
-                        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                        if mb_on { self.lens.motion_blur } else { 0.0 }, 0.05, 0.0, 0.0,
-                    ];
-                    let mut tonemap_data = tonemap_data;
-                    tonemap_data[24..40].copy_from_slice(&mb_vp.inverse().to_cols_array());
-                    tonemap_data[40..56].copy_from_slice(&mb_prev.to_cols_array());
-                    let bytes = std::slice::from_raw_parts(tonemap_data.as_ptr() as *const u8, 240);
-                    if let Err(e) = cb.update_constant_buffer(bytes) {
-                        eprintln!("[ENGINE] WARNING: не удалось обновить tonemap_constant_buffer: {:?}", e);
-                    }
+            if let Some(cb) = &self.tonemap_constant_buffer {
+                // Scenes without .alfar settings still need a fully initialized
+                // tonemap buffer; a zero exposure turns the entire frame black.
+                let (exposure, bloom_intensity) = self
+                    .light_global_settings
+                    .as_ref()
+                    .map(|settings| (settings.exposure, settings.bloom_intensity))
+                    .unwrap_or((1.0, 1.0));
+                // ДОБАВЛЕНО (хроматическая адаптация): строки матрицы 3x3 в b0 после exposure/bloom.
+                self.lens_frame = self.lens_frame.wrapping_add(1);
+                let a = chromatic_adaptation(self.white_point);
+                let (vignette, aspect) = if self.lens.vignetting { ((self.camera.fov * 0.5).tan(), self.camera.aspect) } else { (0.0, 1.0) };
+                // локальная экспозиция: к чему подтягивать — средняя яркость
+                // кадра после экспозиции (по замеру), без замера — средне-серый
+                let local_on = self.lens.local_exposure > 0.0 && self.local_exposure_state.is_some();
+                let local_key = self.metering_state.as_ref().and_then(|m| m.last).map(|l| l * exposure).unwrap_or(0.18);
+                // размытие в движении: матрицы кадра и прошлого, обе без сдвига TAA
+                let mb_vp = self.camera.projection_matrix() * self.camera.view_matrix();
+                let mb_prev = self.motion_prev_view_proj.unwrap_or(mb_vp);
+                self.motion_prev_view_proj = Some(mb_vp);
+                let mb_on = self.lens.motion_blur > 0.0 && renderer.depth_stencil.sample_count == 1 && self.depth_stencil_is_srv;
+                let tonemap_data: [f32; 60] = [
+                    exposure, bloom_intensity, vignette, aspect,
+                    a[0][0], a[0][1], a[0][2], self.lens.sensor_noise,
+                    a[1][0], a[1][1], a[1][2], (self.lens_frame % 4096) as f32,
+                    a[2][0], a[2][1], a[2][2], if self.lens.aces_full { 1.0 } else { 0.0 },
+                    self.lens.vision_cd_per_unit, self.lens.distortion, self.lens.chromatic_aberration, if self.xr_alpha_blend { 1.0 } else { 0.0 },
+                    if local_on { self.lens.local_exposure } else { 0.0 }, local_key, if ao_in_taa { 1.0 } else { 0.0 }, 0.0,
+                    // mbInvViewProj, mbPrevViewProj (по столбцам — как у остальных
+                    // матриц движка), mbParams
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    if mb_on { self.lens.motion_blur } else { 0.0 }, 0.05, 0.0, 0.0,
+                ];
+                let mut tonemap_data = tonemap_data;
+                tonemap_data[24..40].copy_from_slice(&mb_vp.inverse().to_cols_array());
+                tonemap_data[40..56].copy_from_slice(&mb_prev.to_cols_array());
+                let bytes = std::slice::from_raw_parts(tonemap_data.as_ptr() as *const u8, 240);
+                if let Err(e) = cb.update_constant_buffer(bytes) {
+                    eprintln!("[ENGINE] WARNING: не удалось обновить tonemap_constant_buffer: {:?}", e);
                 }
             }
             if let Some(cb) = &self.tonemap_constant_buffer {
@@ -2788,19 +2839,12 @@ impl AlkashEngine {
                 }
                 self.depth_stencil_is_srv = false;
             }
-            let xr_target = self.xr_output_target.as_ref();
-            let mut barriers_after = vec![
-                Self::transition_barrier(
+            let mut barriers_after = Vec::new();
+            if !direct_xr {
+                barriers_after.push(Self::transition_barrier(
                     back_buffer_resource,
                     D3D12_RESOURCE_STATE_RENDER_TARGET,
-                    if xr_target.is_some() { D3D12_RESOURCE_STATE_COPY_SOURCE } else { D3D12_RESOURCE_STATE_PRESENT },
-                ),
-            ];
-            if let Some(target) = xr_target {
-                barriers_after.push(Self::transition_barrier(
-                    target,
-                    D3D12_RESOURCE_STATE_RENDER_TARGET,
-                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_PRESENT,
                 ));
             }
             for cascade in 0..NUM_CASCADES {
@@ -2836,18 +2880,9 @@ impl AlkashEngine {
                 }
             }
             cmd_list.ResourceBarrier(&barriers_after);
-            if let Some(target) = xr_target {
-                cmd_list.CopyResource(target, back_buffer_resource);
-                let copy_done = [
-                    Self::transition_barrier(target, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET),
-                    Self::transition_barrier(back_buffer_resource, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT),
-                ];
-                cmd_list.ResourceBarrier(&copy_done);
-                for barrier in copy_done {
-                    Self::drop_transition_barrier(barrier);
-                }
+            if !direct_xr {
+                super::screenshot::record(&cmd_list, back_buffer_resource);
             }
-            super::screenshot::record(&cmd_list, back_buffer_resource);
             if perf_enabled() {
                 super::gpu_timer::mark(&cmd_list, frame_index, 11);
                 super::gpu_timer::end(&cmd_list, frame_index);
@@ -2923,6 +2958,21 @@ impl AlkashEngine {
         }
         if frame_index < self.frame_fence_values.len() {
             self.frame_fence_values[frame_index] = fence_value;
+        }
+        // OpenXR swapchain images must stay acquired until the GPU has
+        // finished copying into them. The XR caller releases its image as
+        // soon as render_frame returns, so synchronize this submission here.
+        if self.xr_output_target.is_some() {
+            if let Err(reason) = wait_for_fence(
+                &fence,
+                fence_value,
+                std::time::Duration::from_secs(5),
+            ) {
+                eprintln!("[ENGINE] XR frame: {} — прерываем кадр", reason);
+                crate::dump_d3d12_debug_messages();
+                crate::dump_dred_report();
+                return Err(Error::from_hresult(HRESULT(1)));
+            }
         }
         super::screenshot::save(&fence, fence_value);
 

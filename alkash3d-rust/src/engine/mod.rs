@@ -248,9 +248,15 @@ impl AlkashEngine {
     }
 
     pub fn reset_taa(&mut self) {
-        if let Some(t) = self.taa_state.as_mut() {
+        for t in self.taa_state.iter_mut().flatten() {
             t.reset();
         }
+    }
+
+    /// Select an independent temporal-AA history for a render view. 0 is the
+    /// desktop/mono camera; OpenXR uses 1 and 2 for its left and right eyes.
+    pub fn set_taa_view_index(&mut self, index: usize) {
+        self.taa_view_index = index.min(2);
     }
 }
 
@@ -375,6 +381,8 @@ pub struct AlkashEngine {
     pub renderer: Option<Renderer>,
     /// Optional acquired OpenXR D3D12 image for the next rendered eye.
     xr_output_target: Option<ID3D12Resource>,
+    xr_output_rtv: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
+    xr_output_rtv_heap: Option<ID3D12DescriptorHeap>,
     xr_alpha_blend: bool,
     xr_window: bool,
     pub meshes: Vec<Mesh>,
@@ -614,10 +622,11 @@ pub struct AlkashEngine {
     pub rtao_power: f32,
     pub ssao_radius: f32,
     pub ssao_strength: f32,
-    taa_state: Option<taa::Taa>,
+    taa_state: [Option<taa::Taa>; 3],
+    taa_view_index: usize,
     /// view_proj основного прохода этого кадра (со сдвигом) — для репроекции.
     taa_view_proj: crate::math::Mat4,
-    taa_unavailable: bool,
+    taa_unavailable: [bool; 3],
     /// ДОБАВЛЕНО (порт My Summer Car): дальность солнечных теней (метры).
     /// None — каскады делят всю дальность камеры, как раньше. Нужна, когда
     /// camera.far большой (купол неба): иначе дальний каскад тянется на

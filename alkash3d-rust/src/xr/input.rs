@@ -33,6 +33,7 @@ pub struct ControllerActions {
     grip_pose: xr::Action<xr::Posef>,
     trigger: xr::Action<f32>,
     squeeze: xr::Action<f32>,
+    squeeze_click: xr::Action<bool>,
     stick: xr::Action<xr::Vector2f>,
     select: xr::Action<bool>,
     menu: xr::Action<bool>,
@@ -48,6 +49,7 @@ impl ControllerActions {
         let grip_pose = set.create_action::<xr::Posef>("grip_pose", "Grip Pose", &hands)?;
         let trigger = set.create_action::<f32>("trigger_value", "Trigger", &hands)?;
         let squeeze = set.create_action::<f32>("squeeze_value", "Grip", &hands)?;
+        let squeeze_click = set.create_action::<bool>("squeeze_click", "Grip Click", &hands)?;
         let stick = set.create_action::<xr::Vector2f>("thumbstick", "Thumbstick", &hands)?;
         let select = set.create_action::<bool>("select_click", "Select", &hands)?;
         let menu = set.create_action::<bool>("menu_click", "Menu", &hands)?;
@@ -77,12 +79,27 @@ impl ControllerActions {
                     let base = format!("/user/hand/{side}/input");
                     bindings.push(xr::Binding::new(&trigger, instance.string_to_path(&format!("{base}/trigger/value"))?));
                     bindings.push(xr::Binding::new(&squeeze, instance.string_to_path(&format!("{base}/squeeze/value"))?));
-                    if profile != "/interaction_profiles/htc/vive_controller" {
-                        bindings.push(xr::Binding::new(&stick, instance.string_to_path(&format!("{base}/thumbstick"))?));
-                    }
+                    let stick_path = if profile == "/interaction_profiles/htc/vive_controller" {
+                        format!("{base}/trackpad")
+                    } else {
+                        format!("{base}/thumbstick")
+                    };
+                    bindings.push(xr::Binding::new(&stick, instance.string_to_path(&stick_path)?));
                     bindings.push(xr::Binding::new(&select, instance.string_to_path(&format!("{base}/trigger/click"))?));
+                    if profile == "/interaction_profiles/htc/vive_controller" {
+                        bindings.push(xr::Binding::new(&squeeze_click, instance.string_to_path(&format!("{base}/squeeze/click"))?));
+                    }
                 }
             }
+            let menu_control = if profile == "/interaction_profiles/valve/index_controller" {
+                "system"
+            } else {
+                "menu"
+            };
+            bindings.push(xr::Binding::new(
+                &menu,
+                instance.string_to_path(&format!("/user/hand/left/input/{menu_control}/click"))?,
+            ));
             if let Ok(path) = instance.string_to_path(profile) {
                 if let Err(err) = instance.suggest_interaction_profile_bindings(path, &bindings) {
                     eprintln!("OpenXR bindings for {profile}: {err}");
@@ -98,7 +115,7 @@ impl ControllerActions {
             grip_pose.create_space(session, hands[0], xr::Posef::IDENTITY)?,
             grip_pose.create_space(session, hands[1], xr::Posef::IDENTITY)?,
         ];
-        Ok(Self { set, hands, aim, grip_pose, trigger, squeeze, stick, select, menu, aim_spaces, grip_spaces })
+        Ok(Self { set, hands, aim, grip_pose, trigger, squeeze, squeeze_click, stick, select, menu, aim_spaces, grip_spaces })
     }
 
     pub fn sample(&self, session: &xr::Session<xr::D3D12>, origin: &xr::Space, time: xr::Time) -> Result<XrInputFrame, Box<dyn Error>> {
@@ -109,7 +126,8 @@ impl ControllerActions {
             hand.aim = locate(&self.aim_spaces[i], origin, time)?;
             hand.grip_pose = locate(&self.grip_spaces[i], origin, time)?;
             hand.trigger = self.trigger.state(session, path)?.current_state;
-            hand.squeeze = self.squeeze.state(session, path)?.current_state;
+            hand.squeeze = self.squeeze.state(session, path)?.current_state
+                .max(if self.squeeze_click.state(session, path)?.current_state { 1.0 } else { 0.0 });
             let stick = self.stick.state(session, path)?.current_state;
             hand.thumbstick = [stick.x, stick.y];
             hand.select = self.select.state(session, path)?.current_state || hand.trigger > 0.8;
