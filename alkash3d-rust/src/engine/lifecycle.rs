@@ -10,19 +10,22 @@
 //! монолита `impl AlkashEngine` на подсистемы, финальный шаг). Перенос
 //! дословный, тела методов не менялись.
 
-use std::sync::Arc;
+use super::{
+    AlkashEngine, AltexParseCache, ChunkLoadResult, GraphicsSettings, UpdateBreakdownMs,
+    MSAA_SAMPLES, NEXT_FENCE_VALUE, NUM_CASCADES,
+};
+use crate::camera::Camera;
+use crate::constant_buffer::TransformConstants;
+use crate::input::InputState;
+use crate::math::Vec3;
+use crate::*;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Gdi::UpdateWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use crate::*;
-use crate::math::Vec3;
-use crate::camera::Camera;
-use crate::constant_buffer::TransformConstants;
-use crate::input::InputState;
-use super::{AlkashEngine, UpdateBreakdownMs, NUM_CASCADES, NEXT_FENCE_VALUE, AltexParseCache, ChunkLoadResult, GraphicsSettings, MSAA_SAMPLES};
 
 impl AlkashEngine {
     pub fn new(width: u32, height: u32) -> Self {
@@ -34,7 +37,8 @@ impl AlkashEngine {
         // (создан чуть ниже), выполняемой на одном из воркеров пула;
         // остаётся только канал РЕЗУЛЬТАТОВ (`Sender` клонируется в
         // каждую задачу, `Receiver` живёт здесь одним экземпляром).
-        let (chunk_loader_result_tx, chunk_loader_rx) = std::sync::mpsc::channel::<ChunkLoadResult>();
+        let (chunk_loader_result_tx, chunk_loader_rx) =
+            std::sync::mpsc::channel::<ChunkLoadResult>();
 
         Self {
             scheduler: Arc::new(EngineScheduler::new()),
@@ -65,7 +69,9 @@ impl AlkashEngine {
             glass_pipeline_state: None,
             prepass_pipeline_state: None,
             after_prepass_pipeline_state: None,
-            depth_prepass: std::env::var("ALKASH3D_PREPASS").map(|v| v != "0").unwrap_or(true),
+            depth_prepass: std::env::var("ALKASH3D_PREPASS")
+                .map(|v| v != "0")
+                .unwrap_or(true),
             vs: None,
             ps: None,
             camera: Camera::new(width, height),
@@ -74,14 +80,36 @@ impl AlkashEngine {
             constant_buffer_capacity: 0,
             physics: None,
             lights: None,
+            exhaust: super::ExhaustStore::default(),
+            exhaust_environment: super::ExhaustPlumeEnvironment::default(),
+            exhaust_update_accumulator_s: 0.0,
+            exhaust_background_accumulator_s: 0.0,
+            exhaust_smoke_mesh_index: None,
+            combustion_engines: Vec::new(),
+            exhaust_gas_cell_routes: std::collections::HashMap::new(),
             audio: None,
             native_scripts: std::collections::HashMap::new(),
             active_scripts: Vec::new(),
             script_frame_counter: 0,
             python_scripts: std::collections::HashMap::new(),
             physics_links: Vec::new(),
+            thermal_bodies: Vec::new(),
+            thermal_convection_axes_local: std::collections::HashMap::new(),
+            reactive_heat_cells: Vec::new(),
+            reactive_cell_kinetic_orders: std::collections::HashMap::new(),
+            reactive_cell_vent_masks: std::collections::HashMap::new(),
+            reactive_cell_air_flows_m3_s: std::collections::HashMap::new(),
+            thermal_flame_color_cache: std::collections::HashMap::new(),
+            thermal_flame_spectrum_bodies: std::collections::HashSet::new(),
+            thermal_radiative_background_k: std::collections::HashMap::new(),
+            thermal_ablation_events: Vec::new(),
+            reactive_cell_links: Vec::new(),
+            thermal_radiative_links: Vec::new(),
+            shared_oxygen_mass: None,
+            queued_thermal_energy_j: std::collections::HashMap::new(),
             hwnd: None,
             running: false,
+            mouse_look_captured: false,
             is_fullscreen: false,
             saved_window_rect: None,
             saved_window_style: None,
@@ -117,6 +145,7 @@ impl AlkashEngine {
             taa_view_proj: crate::math::Mat4::IDENTITY,
             taa_unavailable: [false; 3],
             shadow_far: None,
+            shadow_caster_far: None,
             light_buffer: None,
             light_buffer_capacity: 0,
             grid_cells_buffer: None,
@@ -128,6 +157,7 @@ impl AlkashEngine {
             tonemap_root_signature: None,
             tonemap_pipeline_state: None,
             tonemap_constant_buffer: None,
+            hud_crosshair_mode: 0.0,
             gi_outer_constant_buffer: None,
             light_profiles: [[0.0; 4]; 36],
             bloom_extract_ps: None,
@@ -255,6 +285,7 @@ impl AlkashEngine {
             material_texture_count: 0,
             material_textures: Vec::new(),
             material_texture_avg: Vec::new(),
+            free_material_texture_slots: Vec::new(),
             gi: None,
             gi_unavailable: false,
             texture_cache: std::collections::HashMap::new(),
@@ -298,8 +329,15 @@ impl AlkashEngine {
     /// на `GraphicsSettings::render_scale` (с MSAA досборки нет: его resolve
     /// и TAA с историей другого размера не сочетаются).
     pub(super) fn render_size(&self) -> (u32, u32) {
-        let s = if self.msaa_samples > 1 { 1.0 } else { self.graphics_settings.render_scale.clamp(0.5, 1.0) };
-        (((self.width as f32 * s).round() as u32).max(1), ((self.height as f32 * s).round() as u32).max(1))
+        let s = if self.msaa_samples > 1 {
+            1.0
+        } else {
+            self.graphics_settings.render_scale.clamp(0.5, 1.0)
+        };
+        (
+            ((self.width as f32 * s).round() as u32).max(1),
+            ((self.height as f32 * s).round() as u32).max(1),
+        )
     }
 
     pub fn init(&mut self) -> Result<()> {
@@ -318,7 +356,10 @@ impl AlkashEngine {
 
     fn init_with_xr_adapter(
         &mut self,
-        xr_adapter: Option<(windows::Win32::Foundation::LUID, windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL)>,
+        xr_adapter: Option<(
+            windows::Win32::Foundation::LUID,
+            windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL,
+        )>,
     ) -> Result<()> {
         println!("[ENGINE] Initializing Alkash3D Engine v{}...", VERSION);
 
@@ -372,9 +413,8 @@ impl AlkashEngine {
 
         let tonemap_cb = Buffer::create_constant_buffer(256)?;
         let default_tonemap_params: [f32; 4] = [1.0, 1.0, 0.0, 0.0];
-        let bytes = unsafe {
-            std::slice::from_raw_parts(default_tonemap_params.as_ptr() as *const u8, 16)
-        };
+        let bytes =
+            unsafe { std::slice::from_raw_parts(default_tonemap_params.as_ptr() as *const u8, 16) };
         tonemap_cb.update_constant_buffer(bytes)?;
         self.tonemap_constant_buffer = Some(tonemap_cb);
         self.gi_outer_constant_buffer = Some(Buffer::create_constant_buffer(1024)?);
@@ -428,7 +468,10 @@ impl AlkashEngine {
         unsafe {
             // ДОБАВЛЕНО (снимки кадра без окна на экране): ALKASH3D_HIDDEN=1 —
             // окно не показывается, кадры рисуются как обычно (см. screenshot.rs)
-            if std::env::var("ALKASH3D_HIDDEN").map(|v| v != "0").unwrap_or(false) {
+            if std::env::var("ALKASH3D_HIDDEN")
+                .map(|v| v != "0")
+                .unwrap_or(false)
+            {
                 ShowWindow(self.hwnd.unwrap(), SW_HIDE);
             } else {
                 ShowWindow(self.hwnd.unwrap(), SW_SHOW);
@@ -456,12 +499,17 @@ impl AlkashEngine {
             }};
         }
 
+        timed!(exhaust_ms, self.update_exhaust_plume(dt));
+        timed!(thermal_ms, self.update_thermal_bodies(dt));
         timed!(physics_ms, {
             if let Some(physics) = &mut self.physics {
                 physics.update(dt, gravity);
             }
         });
+        self.exchange_thermal_contacts(dt);
+        self.exchange_thermal_radiation(dt);
         timed!(sync_physics_ms, self.sync_physics_transforms());
+        timed!(combustion_ms, self.update_combustion_engines(dt));
 
         timed!(native_scripts_ms, self.update_native_scripts(dt));
 
@@ -469,7 +517,10 @@ impl AlkashEngine {
 
         timed!(day_night_ms, self.update_day_night(dt));
 
-        timed!(world_streaming_ms, self.update_world_streaming(Vec3::new(camera_pos[0], camera_pos[1], camera_pos[2])));
+        timed!(
+            world_streaming_ms,
+            self.update_world_streaming(Vec3::new(camera_pos[0], camera_pos[1], camera_pos[2]))
+        );
         timed!(chunk_io_ms, self.drain_pending_chunk_io());
 
         timed!(light_cull_ms, {
@@ -483,7 +534,11 @@ impl AlkashEngine {
                 let forward = self.camera.target - self.camera.position;
                 audio.set_listener(crate::audio::Listener {
                     position: Vec3::new(camera_pos[0], camera_pos[1], camera_pos[2]),
-                    forward: if forward.length_squared() > 1e-6 { forward.normalize() } else { Vec3::new(0.0, 0.0, 1.0) },
+                    forward: if forward.length_squared() > 1e-6 {
+                        forward.normalize()
+                    } else {
+                        Vec3::new(0.0, 0.0, 1.0)
+                    },
                     up: self.camera.up,
                     velocity: Vec3::ZERO,
                 });
@@ -556,9 +611,9 @@ impl AlkashEngine {
         // именно то, что вешало машину.
         if gpu_hung {
             match crate::device_removed_reason() {
-                Some(reason) => eprintln!(
-                    "[ENGINE] CRITICAL: GPU hang on shutdown, device removed: {reason}"
-                ),
+                Some(reason) => {
+                    eprintln!("[ENGINE] CRITICAL: GPU hang on shutdown, device removed: {reason}")
+                }
                 None => eprintln!(
                     "[ENGINE] CRITICAL: GPU hang on shutdown — fence did not signal within \
                      5s and the device was not reported removed (TDR may be disabled). \
@@ -637,6 +692,13 @@ impl AlkashEngine {
         self.grid_entries_buffer_capacity = 0;
 
         self.material_textures.clear();
+        self.material_texture_avg.clear();
+        self.free_material_texture_slots.clear();
+        self.material_texture_count = 0;
+        self.material_srv_capacity = 0;
+        self.white_texture_srv_index = None;
+        self.flat_normal_srv_index = None;
+        self.neutral_mr_srv_index = None;
         self.texture_cache.clear();
 
         {

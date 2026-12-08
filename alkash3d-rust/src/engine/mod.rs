@@ -4,16 +4,32 @@ mod scripting_python;
 pub use scripting_python::PythonScriptRuntime;
 
 mod scripting;
-pub use scripting::{ScriptHandle, pack_entity_id};
+pub use scripting::{pack_entity_id, ScriptHandle};
+mod combustion;
+pub use combustion::{
+    calculate_combustion_cycle, calculate_engine_cylinder_cycle,
+    calculate_equilibrium_combustion_cycle, CombustionCycleInput,
+    calculate_engine_exhaust_flow_with_kinetics, CombustionCycleOutput,
+    CombustionEquilibriumConditions, CombustionKineticsConditions, EngineCycleParameters,
+    EngineCycleSample, EngineExhaustFlow, ElementalFuelFormula, ExhaustGasMoles, ExhaustParcel,
+    ExhaustSpecies,
+    ExhaustDepositionPlane, ExhaustInventory, ExhaustPlumeEnvironment, ExhaustStore, FuelOxideRule,
+    calculate_engine_exhaust_flow,
+};
+mod periodic_table;
+pub use periodic_table::{
+    element_by_atomic_number, element_by_symbol, ElementalComposition, PeriodicElement,
+    PERIODIC_TABLE,
+};
 
 // ВЫНЕСЕНО (Фаза 1 архитектурного рефакторинга — разбивка монолита
 // `engine/mod.rs` на подсистемы): геометрические примитивы (Vertex/Mesh/
 // MeshInstance), не зависящие от `AlkashEngine` — см. engine/mesh.rs.
 mod mesh;
-pub use mesh::{Vertex, Mesh, MeshInstance};
+pub use self::Medium as ParticipatingMedium;
 pub use gi::GiVolume;
 pub use light_profile::{spot_params_y, LightProfile};
-pub use self::Medium as ParticipatingMedium; // имя для игр (Medium в движке)
+pub use mesh::{Mesh, MeshInstance, Vertex}; // имя для игр (Medium в движке)
 
 // ВЫНЕСЕНО (Фаза 1 архитектурного рефакторинга): цикл дня/ночи — см.
 // engine/day_night.rs. `ManagedLight` нужен здесь как тип поля
@@ -30,6 +46,26 @@ mod mesh_api;
 // (Inertial)/света (FirstFires) и встроенному звуку — см.
 // engine/physics_bridge.rs.
 mod physics_bridge;
+mod thermal;
+pub use thermal::{
+    nasa9_gas_log_equilibrium_kp, nasa9_gas_reaction,
+    nasa9_gas_reaction_heat, nasa9_gas_reaction_heat_at_temperature,
+    nasa9_gas_reverse_rate_coefficient, step_nasa9_reversible_gas_network,
+    step_nasa9_reversible_gas_network_with_third_body_efficiencies,
+    step_nasa9_reversible_gas_network_with_lindemann_falloff,
+    step_nasa9_reversible_gas_network_with_rate_models,
+    ranz_marshall_sphere_mass_transfer, RadiativeThermalLink, ReactiveCellLink,
+    SphericalMassTransferEstimate, ThermalAblationEvent,
+    NASA9_GAS_STANDARD_PRESSURE_PA,
+    STANDARD_DRY_AIR_OXYGEN_MASS_FRACTION,
+};
+pub use thermal::{
+    Nasa9Gas, Nasa9LindemannFalloff, Nasa9ReactionRateModel, Nasa9Thermo,
+    Nasa9SriParameters, Nasa9TroeParameters, ReactiveHeatCell, ThermalBody,
+    SphericalGasFilmModel,
+    STANDARD_DRY_AIR_ARGON_TO_OXYGEN_MASS_RATIO,
+    STANDARD_DRY_AIR_NITROGEN_TO_OXYGEN_MASS_RATIO,
+};
 
 // ДОБАВЛЕНО (разборка машины/двигателя/коробки на детали): спавн
 // `.alasm`-сборок (граф деталей + joints поверх `physics_bridge`) в
@@ -69,7 +105,7 @@ mod pipeline_shadow;
 // ВЫНЕСЕНО (Фаза 1 архитектурного рефакторинга): occlusion culling на
 // второй видеокарте — см. engine/pipeline_occluder.rs.
 mod pipeline_occluder;
-use pipeline_occluder::{SecondaryDepthTarget, SecondaryBuffer};
+use pipeline_occluder::{SecondaryBuffer, SecondaryDepthTarget};
 
 // ВЫНЕСЕНО (Фаза 1 архитектурного рефакторинга): volumetric god-rays —
 // см. engine/pipeline_volumetric.rs.
@@ -101,8 +137,8 @@ pub use gltf_load::GltfModel;
 // ДОБАВЛЕНО (временное сглаживание): см. engine/taa.rs.
 mod taa;
 // ДОБАВЛЕНО (замер экспозиции по кадру): см. engine/metering.rs.
-mod metering;
 mod local_exposure;
+mod metering;
 
 // ВЫНЕСЕНО (Фаза 1 архитектурного рефакторинга, финальный шаг): жизненный
 // цикл движка (new/init/update/shutdown/Drop) — см. engine/lifecycle.rs.
@@ -113,34 +149,41 @@ mod lifecycle;
 #[cfg(test)]
 mod shader_tests;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use windows::core::*;
-use windows::Win32::Foundation::*;
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D::D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT, DXGI_SWAP_CHAIN_FLAG};
+use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32_UINT, DXGI_FORMAT_UNKNOWN};
+use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT, DXGI_SWAP_CHAIN_FLAG};
 use windows::Win32::Graphics::Gdi::{
-    UpdateWindow, COLOR_WINDOW, HBRUSH,
-    MonitorFromWindow, GetMonitorInfoW, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromWindow, UpdateWindow, COLOR_WINDOW, HBRUSH, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleA;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::*;
-use crate::plugin::{PhysicsPlugin, LightPlugin, PhysicsConfig, LightConfig, GPULight, PhysicsBody, PhysicsContact, PhysicsStats, LightGridCell, LightGridEntry, LightGridParams};
-use crate::math::{Mat4, Vec3, identity, translation, rotation_x, rotation_y, rotation_z, scaling};
 use crate::camera::Camera;
 use crate::constant_buffer::TransformConstants;
-use crate::shader::ShaderBlob;
-use crate::pso::PipelineState;
 use crate::input::InputState;
+use crate::math::{identity, rotation_x, rotation_y, rotation_z, scaling, translation, Mat4, Vec3};
+use crate::plugin::{
+    GPULight, LightConfig, LightGridCell, LightGridEntry, LightGridParams, LightPlugin,
+    PhysicsBody, PhysicsConfig, PhysicsContact, PhysicsPlugin, PhysicsStats,
+};
+use crate::pso::PipelineState;
+use crate::shader::ShaderBlob;
+use crate::*;
 
 static NEXT_FENCE_VALUE: AtomicU64 = AtomicU64::new(1);
 
-fn wait_for_fence(fence: &ID3D12Fence, target: u64, timeout: std::time::Duration) -> std::result::Result<(), String> {
+fn wait_for_fence(
+    fence: &ID3D12Fence,
+    target: u64,
+    timeout: std::time::Duration,
+) -> std::result::Result<(), String> {
     if target == 0 {
         return Ok(());
     }
@@ -151,10 +194,18 @@ fn wait_for_fence(fence: &ID3D12Fence, target: u64, timeout: std::time::Duration
             return Ok(());
         }
         if let Some(reason) = crate::device_removed_reason() {
-            return Err(format!("device removed while waiting for fence (target={}, completed={}): {}", target, completed, reason));
+            return Err(format!(
+                "device removed while waiting for fence (target={}, completed={}): {}",
+                target, completed, reason
+            ));
         }
         if start.elapsed() > timeout {
-            return Err(format!("timeout waiting for fence (target={}, completed={}, waited={:?})", target, completed, start.elapsed()));
+            return Err(format!(
+                "timeout waiting for fence (target={}, completed={}, waited={:?})",
+                target,
+                completed,
+                start.elapsed()
+            ));
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
@@ -172,8 +223,16 @@ fn wait_for_fence(fence: &ID3D12Fence, target: u64, timeout: std::time::Duration
 /// сравнением чисел в логе, без дальнейших догадок по коду.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UpdateBreakdownMs {
+    pub exhaust_ms: f32,
+    pub exhaust_plume_ms: f32,
+    pub exhaust_integrated_parcels: usize,
+    pub exhaust_retire_ms: f32,
+    pub exhaust_retired_parcels: usize,
+    pub exhaust_background_ms: f32,
+    pub thermal_ms: f32,
     pub physics_ms: f32,
     pub sync_physics_ms: f32,
+    pub combustion_ms: f32,
     pub native_scripts_ms: f32,
     pub python_scripts_ms: f32,
     pub day_night_ms: f32,
@@ -432,6 +491,20 @@ pub struct AlkashEngine {
 
     pub physics: Option<PhysicsPlugin>,
     pub lights: Option<LightPlugin>,
+    /// World-owned per-cycle exhaust packets, queued at their tailpipe source
+    /// for downstream gas transport and aerosol rendering.
+    pub exhaust: ExhaustStore,
+    /// Uniform ambient conditions used by the exhaust plume transport step.
+    pub exhaust_environment: ExhaustPlumeEnvironment,
+    /// Accumulated elapsed time for the lower-rate plume chemistry update.
+    exhaust_update_accumulator_s: f32,
+    /// Accumulated elapsed time for coarse exhaust-grid transport.
+    exhaust_background_accumulator_s: f32,
+    pub(super) exhaust_smoke_mesh_index: Option<usize>,
+    combustion_engines: Vec<combustion::CombustionEngineRuntime>,
+    /// Optional finite-volume gas cell receiving each registered engine's
+    /// gas-phase exhaust automatically after a cycle is emitted.
+    exhaust_gas_cell_routes: std::collections::HashMap<EntityId, i32>,
 
     /// ДОБАВЛЕНО (звуковая подсистема — Фаза "Sound" плана): в отличие от
     /// `physics`/`lights`, звук — НЕ внешний plugin DLL (на диске
@@ -500,9 +573,40 @@ pub struct AlkashEngine {
     /// проход по нему каждый кадр дешевле, чем поддержка хэш-карты, и
     /// проще для отладки (порядок вставки сохраняется).
     pub physics_links: Vec<(i32, crate::scene::EntityId)>,
+    /// Explicitly registered thermal simulations; ordinary scene objects are unaffected.
+    pub thermal_bodies: Vec<ThermalBody>,
+    /// Optional local cylinder axes for thermal cross-flow, keyed by body id.
+    /// Missing entries preserve the legacy isotropic-speed estimate.
+    pub(super) thermal_convection_axes_local: std::collections::HashMap<i32, [f32; 3]>,
+    /// Reaction cells explicitly coupled to a registered thermal body's temperature.
+    pub reactive_heat_cells: Vec<ReactiveHeatCell>,
+    /// Optional caller-calibrated kinetics, keyed by the thermal body id.
+    pub(super) reactive_cell_kinetic_orders: std::collections::HashMap<i32, Vec<[f32; 8]>>,
+    /// Optional well-mixed exhaust masks for atmosphere-fed reactive cells.
+    pub(super) reactive_cell_vent_masks: std::collections::HashMap<i32, u8>,
+    /// Local ambient air volume flow for open reactive cells, in m³/s.
+    pub(super) reactive_cell_air_flows_m3_s: std::collections::HashMap<i32, f32>,
+    /// Cached CIE colors for soot-flame blackbody temperatures in 25 K bands.
+    pub(super) thermal_flame_color_cache: std::collections::HashMap<i16, [f32; 3]>,
+    /// Opt-in temperature-derived color for bodies with FirstFires flame lights.
+    pub(super) thermal_flame_spectrum_bodies: std::collections::HashSet<i32>,
+    /// Optional effective radiative-environment temperature by thermal body.
+    /// Convection continues to use the sampled air temperature.
+    pub(super) thermal_radiative_background_k: std::collections::HashMap<i32, f32>,
+    /// Final mass/energy outputs for bodies consumed by thermal ablation.
+    pub(super) thermal_ablation_events: Vec<ThermalAblationEvent>,
+    pub(super) reactive_cell_links: Vec<ReactiveCellLink>,
+    pub(super) thermal_radiative_links: Vec<RadiativeThermalLink>,
+    pub(super) shared_oxygen_mass: Option<f32>,
+    /// Energy queued by external sources for the next thermal update, in joules.
+    pub(super) queued_thermal_energy_j: std::collections::HashMap<i32, f64>,
 
     hwnd: Option<HWND>,
     running: bool,
+    /// Desktop FPS-style mouse look currently owns the cursor.  This is
+    /// intentionally engine-level so every game can use the same reliable
+    /// Win32 capture instead of reimplementing it per executable.
+    mouse_look_captured: bool,
 
     /// ДОБАВЛЕНО (F11 — переключение полноэкранного режима):
     /// `is_fullscreen` — текущее состояние; `saved_window_rect`/
@@ -632,6 +736,10 @@ pub struct AlkashEngine {
     /// camera.far большой (купол неба): иначе дальний каскад тянется на
     /// километры — тени мыльные и дорогие.
     pub shadow_far: Option<f32>,
+    /// Дальность от камеры, дальше которой геометрия не отбрасывает
+    /// солнечные тени. Матрицы каскадов не меняются, поэтому ближние тени
+    /// остаются рабочими даже при большой дальности камеры.
+    pub shadow_caster_far: Option<f32>,
 
     /// ДОБАВЛЕНО (Фаза 2 плана по реализму/фонарям): GPU-буфер
     /// (StructuredBuffer<GPULight>, register t0), в который каждый кадр
@@ -671,6 +779,10 @@ pub struct AlkashEngine {
     /// обновляется из `.alfar` GlobalLightSettings.exposure при загрузке
     /// сцены (см. `load_lights_from_alfar` — light_global_settings).
     tonemap_constant_buffer: Option<Buffer>,
+    /// 0 — no HUD reticle; 1 — yellow; 2 — green target confirmation.
+    /// Composited in the final post pass, so it is true screen UI rather
+    /// than a cube floating at an arbitrary distance in the 3D scene.
+    pub hud_crosshair_mode: f32,
     /// Объём внешней сетки проб и номер кадра для основного прохода (b5).
     gi_outer_constant_buffer: Option<Buffer>,
     /// Кривые силы света, заданные `set_light_profile`.
@@ -1124,17 +1236,18 @@ pub struct AlkashEngine {
     /// `light_buffer_capacity`, — не пересоздаётся на каждую новую
     /// текстуру).
     material_srv_capacity: u32,
-    /// Сколько material-слотов реально ЗАНЯТО (следующий свободный —
-    /// `NUM_CASCADES + material_texture_count`).
+    /// Верхняя граница выделенных material-слотов; освободившиеся слоты
+    /// переиспользуются через `free_material_texture_slots`.
     material_texture_count: u32,
     /// Живые GPU-ресурсы текстур — должны жить как минимум столько же,
     /// сколько дескрипторы, на них ссылающиеся, поэтому хранятся здесь
     /// (в `AlkashEngine`), а не как временные локальные переменные в
     /// месте загрузки.
-    material_textures: Vec<crate::texture::Texture>,
+    material_textures: Vec<Option<crate::texture::Texture>>,
     /// ДОБАВЛЕНО (DDGI): средний линейный цвет каждой material-текстуры
     /// (по индексу в `material_textures`) — цвет поверхности для лучей.
-    material_texture_avg: Vec<[f32; 3]>,
+    material_texture_avg: Vec<Option<[f32; 3]>>,
+    free_material_texture_slots: Vec<u32>,
     /// ДОБАВЛЕНО (DDGI): непрямой свет лучами; None — не включался или
     /// недоступен (`gi_unavailable`).
     gi: Option<gi::Gi>,
@@ -1277,8 +1390,10 @@ pub const CASCADE_SPLITS: [f32; NUM_CASCADES] = [0.08, 0.25, 1.0];
 /// имитация. Point-фонарям нужны cube-map (6 граней) — пока без теней.
 pub const SPOT_SHADOW_ATLAS_RESOLUTION: u32 = 4096;
 pub const SPOT_SHADOW_TILES_PER_ROW: u32 = 4;
-pub const SPOT_SHADOW_TILE_RESOLUTION: u32 = SPOT_SHADOW_ATLAS_RESOLUTION / SPOT_SHADOW_TILES_PER_ROW;
-pub const MAX_SPOT_SHADOWS: usize = (SPOT_SHADOW_TILES_PER_ROW * SPOT_SHADOW_TILES_PER_ROW) as usize;
+pub const SPOT_SHADOW_TILE_RESOLUTION: u32 =
+    SPOT_SHADOW_ATLAS_RESOLUTION / SPOT_SHADOW_TILES_PER_ROW;
+pub const MAX_SPOT_SHADOWS: usize =
+    (SPOT_SHADOW_TILES_PER_ROW * SPOT_SHADOW_TILES_PER_ROW) as usize;
 /// Near-плоскость перспективы фонаря (метры). Чем больше, тем точнее
 /// глубина вдали (перспективная глубина сжата у far); 0.2 м — меньше
 /// расстояния от лампы до ближайшего реального препятствия (плафон).
@@ -1291,7 +1406,8 @@ pub const SPOT_SHADOW_NEAR: f32 = 0.2;
 /// что каждая грань покрывает лишь 90° обзора, а не весь конус.
 pub const POINT_SHADOW_ATLAS_RESOLUTION: u32 = 4096;
 pub const POINT_SHADOW_TILES_PER_ROW: u32 = 8;
-pub const POINT_SHADOW_TILE_RESOLUTION: u32 = POINT_SHADOW_ATLAS_RESOLUTION / POINT_SHADOW_TILES_PER_ROW;
+pub const POINT_SHADOW_TILE_RESOLUTION: u32 =
+    POINT_SHADOW_ATLAS_RESOLUTION / POINT_SHADOW_TILES_PER_ROW;
 pub const MAX_POINT_SHADOWS: usize = 8;
 /// Грань куба рисуется с углом чуть больше 90°: запас в
 /// POINT_SHADOW_FACE_MARGIN_TEXELS текселей с каждого края, чтобы у точки

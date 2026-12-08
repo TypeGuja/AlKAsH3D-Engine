@@ -18,22 +18,41 @@ use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
+use super::Mesh;
 use crate::math::{Mat4, Quat, Vec3};
 use crate::plugin::GPULight;
-use super::Mesh;
 
 /// Исходник лучевых проходов: общая часть + ядра.
 pub(super) fn ddgi_source() -> String {
-    format!("{}\n{}", include_str!("shaders/ddgi_common.hlsl"), include_str!("shaders/ddgi.hlsl"))
+    format!(
+        "{}\n{}",
+        include_str!("shaders/ddgi_common.hlsl"),
+        include_str!("shaders/ddgi.hlsl")
+    )
 }
 
 /// Исходник основного пиксельного шейдера: общая часть DDGI (выборка проб) + main_ps.
 pub(super) fn main_ps_source() -> String {
-    format!("{}\n{}", include_str!("shaders/ddgi_common.hlsl"), include_str!("shaders/main_ps.hlsl"))
+    format!(
+        "{}\n{}",
+        include_str!("shaders/ddgi_common.hlsl"),
+        include_str!("shaders/main_ps.hlsl")
+    )
 }
 
 /// Точки входа ddgi.hlsl (порядок = индексы `Gi::psos`).
-pub(super) const DDGI_KERNELS: [&str; 10] = ["TraceRays", "UpdateIrradiance", "UpdateDistance", "BorderIrradiance", "BorderDistance", "ClearAtlases", "TraceReflections", "ResolveReflections", "TraceAO", "BlurAO"];
+pub(super) const DDGI_KERNELS: [&str; 10] = [
+    "TraceRays",
+    "UpdateIrradiance",
+    "UpdateDistance",
+    "BorderIrradiance",
+    "BorderDistance",
+    "ClearAtlases",
+    "TraceReflections",
+    "ResolveReflections",
+    "TraceAO",
+    "BlurAO",
+];
 const K_TRACE: usize = 0;
 const K_IRR: usize = 1;
 const K_DIST: usize = 2;
@@ -99,12 +118,23 @@ pub struct GiVolume {
 
 impl GiVolume {
     pub fn new(min: Vec3, max: Vec3, spacing: f32) -> Self {
-        GiVolume { min, max, spacing, rays_per_probe: 128, hysteresis: 0.95, probes_per_frame: 1024 }
+        GiVolume {
+            min,
+            max,
+            spacing,
+            rays_per_probe: 128,
+            hysteresis: 0.95,
+            probes_per_frame: 1024,
+        }
     }
 
     fn counts(&self) -> [u32; 3] {
         let n = |a: f32, b: f32| (((b - a) / self.spacing.max(1e-3)).ceil() as u32 + 1).max(2);
-        [n(self.min.x, self.max.x), n(self.min.y, self.max.y), n(self.min.z, self.max.z)]
+        [
+            n(self.min.x, self.max.x),
+            n(self.min.y, self.max.y),
+            n(self.min.z, self.max.z),
+        ]
     }
 }
 
@@ -246,26 +276,43 @@ struct AoTargets {
     out_srv: bool,
 }
 
-fn buffer(device: &ID3D12Device5, size: u64, heap: D3D12_HEAP_TYPE, flags: D3D12_RESOURCE_FLAGS, state: D3D12_RESOURCE_STATES) -> Result<ID3D12Resource> {
-    let props = D3D12_HEAP_PROPERTIES { Type: heap, ..Default::default() };
+fn buffer(
+    device: &ID3D12Device5,
+    size: u64,
+    heap: D3D12_HEAP_TYPE,
+    flags: D3D12_RESOURCE_FLAGS,
+    state: D3D12_RESOURCE_STATES,
+) -> Result<ID3D12Resource> {
+    let props = D3D12_HEAP_PROPERTIES {
+        Type: heap,
+        ..Default::default()
+    };
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Width: size.max(256),
         Height: 1,
         DepthOrArraySize: 1,
         MipLevels: 1,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         Flags: flags,
         ..Default::default()
     };
     let mut r: Option<ID3D12Resource> = None;
-    unsafe { device.CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut r)? };
+    unsafe {
+        device.CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut r)?
+    };
     r.ok_or_else(|| Error::from_hresult(HRESULT(0x80004005u32 as i32)))
 }
 
 fn texture(device: &ID3D12Device5, w: u32, h: u32, format: DXGI_FORMAT) -> Result<ID3D12Resource> {
-    let props = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let props = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_DEFAULT,
+        ..Default::default()
+    };
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         Width: w as u64,
@@ -273,19 +320,38 @@ fn texture(device: &ID3D12Device5, w: u32, h: u32, format: DXGI_FORMAT) -> Resul
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: format,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
         Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
         ..Default::default()
     };
     let mut r: Option<ID3D12Resource> = None;
-    unsafe { device.CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, None, &mut r)? };
+    unsafe {
+        device.CreateCommittedResource(
+            &props,
+            D3D12_HEAP_FLAG_NONE,
+            &desc,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            None,
+            &mut r,
+        )?
+    };
     r.ok_or_else(|| Error::from_hresult(HRESULT(0x80004005u32 as i32)))
 }
 
 /// Upload-буфер слота кадра не меньше `size` (старый принадлежит только
 /// этому слоту, а слот кадра уже дождался своего fence — пересоздавать можно).
-fn ensure(device: &ID3D12Device5, g: &mut Grow, size: u64, heap: D3D12_HEAP_TYPE, flags: D3D12_RESOURCE_FLAGS, state: D3D12_RESOURCE_STATES) -> Result<ID3D12Resource> {
+fn ensure(
+    device: &ID3D12Device5,
+    g: &mut Grow,
+    size: u64,
+    heap: D3D12_HEAP_TYPE,
+    flags: D3D12_RESOURCE_FLAGS,
+    state: D3D12_RESOURCE_STATES,
+) -> Result<ID3D12Resource> {
     if g.resource.is_none() || g.size < size {
         let new_size = size.max(256).next_power_of_two();
         g.resource = Some(buffer(device, new_size, heap, flags, state)?);
@@ -298,7 +364,11 @@ fn write<T: Copy>(r: &ID3D12Resource, data: &[T]) -> Result<()> {
     unsafe {
         let mut p = std::ptr::null_mut();
         r.Map(0, None, Some(&mut p))?;
-        std::ptr::copy_nonoverlapping(data.as_ptr() as *const u8, p as *mut u8, std::mem::size_of_val(data));
+        std::ptr::copy_nonoverlapping(
+            data.as_ptr() as *const u8,
+            p as *mut u8,
+            std::mem::size_of_val(data),
+        );
         r.Unmap(0, None);
     }
     Ok(())
@@ -308,7 +378,11 @@ fn uav_barrier(list: &ID3D12GraphicsCommandList4, r: Option<&ID3D12Resource>) {
     let b = D3D12_RESOURCE_BARRIER {
         Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
         Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-        Anonymous: D3D12_RESOURCE_BARRIER_0 { UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: ManuallyDrop::new(r.cloned()) }) },
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                pResource: ManuallyDrop::new(r.cloned()),
+            }),
+        },
     };
     unsafe {
         list.ResourceBarrier(std::slice::from_ref(&b));
@@ -317,7 +391,14 @@ fn uav_barrier(list: &ID3D12GraphicsCommandList4, r: Option<&ID3D12Resource>) {
     }
 }
 
-fn transitions(list: &ID3D12GraphicsCommandList4, items: &[(&ID3D12Resource, D3D12_RESOURCE_STATES, D3D12_RESOURCE_STATES)]) {
+fn transitions(
+    list: &ID3D12GraphicsCommandList4,
+    items: &[(
+        &ID3D12Resource,
+        D3D12_RESOURCE_STATES,
+        D3D12_RESOURCE_STATES,
+    )],
+) {
     let barriers: Vec<D3D12_RESOURCE_BARRIER> = items
         .iter()
         .map(|(r, before, after)| D3D12_RESOURCE_BARRIER {
@@ -342,33 +423,60 @@ fn transitions(list: &ID3D12GraphicsCommandList4, items: &[(&ID3D12Resource, D3D
 }
 
 /// Сырой (ByteAddressBuffer) SRV буфера.
-fn raw_srv(device: &ID3D12Device5, r: &ID3D12Resource, size: u64, handle: D3D12_CPU_DESCRIPTOR_HANDLE) {
+fn raw_srv(
+    device: &ID3D12Device5,
+    r: &ID3D12Resource,
+    size: u64,
+    handle: D3D12_CPU_DESCRIPTOR_HANDLE,
+) {
     let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: DXGI_FORMAT_R32_TYPELESS,
         ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
         Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-            Buffer: D3D12_BUFFER_SRV { FirstElement: 0, NumElements: (size / 4) as u32, StructureByteStride: 0, Flags: D3D12_BUFFER_SRV_FLAG_RAW },
+            Buffer: D3D12_BUFFER_SRV {
+                FirstElement: 0,
+                NumElements: (size / 4) as u32,
+                StructureByteStride: 0,
+                Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+            },
         },
     };
     unsafe { device.CreateShaderResourceView(r, Some(&desc), handle) };
 }
 
-pub(super) fn texture_srv(device: &ID3D12Device, r: Option<&ID3D12Resource>, format: DXGI_FORMAT, handle: D3D12_CPU_DESCRIPTOR_HANDLE) {
+pub(super) fn texture_srv(
+    device: &ID3D12Device,
+    r: Option<&ID3D12Resource>,
+    format: DXGI_FORMAT,
+    handle: D3D12_CPU_DESCRIPTOR_HANDLE,
+) {
     let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: format,
         ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
         Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_SRV { MipLevels: 1, ..Default::default() } },
+        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2D: D3D12_TEX2D_SRV {
+                MipLevels: 1,
+                ..Default::default()
+            },
+        },
     };
     unsafe { device.CreateShaderResourceView(r, Some(&desc), handle) };
 }
 
-fn texture_uav(device: &ID3D12Device5, r: &ID3D12Resource, format: DXGI_FORMAT, handle: D3D12_CPU_DESCRIPTOR_HANDLE) {
+fn texture_uav(
+    device: &ID3D12Device5,
+    r: &ID3D12Resource,
+    format: DXGI_FORMAT,
+    handle: D3D12_CPU_DESCRIPTOR_HANDLE,
+) {
     let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
         Format: format,
         ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
-        Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV::default() },
+        Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+            Texture2D: D3D12_TEX2D_UAV::default(),
+        },
     };
     unsafe { device.CreateUnorderedAccessView(r, None, Some(&desc), handle) };
 }
@@ -380,11 +488,17 @@ pub(super) const DIST_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 impl Gi {
     /// Есть ли DXR 1.1 и DXC; Err — почему нет.
     pub(super) fn new() -> std::result::Result<Gi, String> {
-        let device: ID3D12Device5 = crate::get_device().and_then(|d| d.cast()).map_err(|e| format!("ID3D12Device5: {}", e))?;
+        let device: ID3D12Device5 = crate::get_device()
+            .and_then(|d| d.cast())
+            .map_err(|e| format!("ID3D12Device5: {}", e))?;
         unsafe {
             let mut o5 = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
             device
-                .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &mut o5 as *mut _ as *mut _, std::mem::size_of_val(&o5) as u32)
+                .CheckFeatureSupport(
+                    D3D12_FEATURE_D3D12_OPTIONS5,
+                    &mut o5 as *mut _ as *mut _,
+                    std::mem::size_of_val(&o5) as u32,
+                )
                 .map_err(|e| format!("OPTIONS5: {}", e))?;
             if o5.RaytracingTier.0 < D3D12_RAYTRACING_TIER_1_1.0 {
                 return Err(format!("нет DXR 1.1 (tier {:?})", o5.RaytracingTier));
@@ -393,17 +507,24 @@ impl Gi {
         let source = ddgi_source();
         let mut blobs = Vec::new();
         for entry in DDGI_KERNELS {
-            blobs.push(crate::dxc::compile(&source, "cs_6_5", entry).map_err(|e| format!("DXC {}: {}", entry, e))?);
+            blobs.push(
+                crate::dxc::compile(&source, "cs_6_5", entry)
+                    .map_err(|e| format!("DXC {}: {}", entry, e))?,
+            );
         }
         let root = Self::root_signature(&device).map_err(|e| format!("root signature: {}", e))?;
         let mut psos = Vec::new();
         for blob in &blobs {
             let mut desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 pRootSignature: ManuallyDrop::new(Some(root.clone())),
-                CS: D3D12_SHADER_BYTECODE { pShaderBytecode: blob.data.as_ptr() as *const _, BytecodeLength: blob.data.len() },
+                CS: D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: blob.data.as_ptr() as *const _,
+                    BytecodeLength: blob.data.len(),
+                },
                 ..Default::default()
             };
-            let pso: Result<ID3D12PipelineState> = unsafe { device.CreateComputePipelineState(&desc) };
+            let pso: Result<ID3D12PipelineState> =
+                unsafe { device.CreateComputePipelineState(&desc) };
             unsafe { ManuallyDrop::drop(&mut desc.pRootSignature) };
             psos.push(pso.map_err(|e| format!("compute PSO: {}", e))?);
         }
@@ -416,34 +537,110 @@ impl Gi {
             })
         }
         .map_err(|e| format!("descriptor heap: {}", e))?;
-        let inc = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+        let inc = unsafe {
+            device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+        };
         println!("[GI] ✓ DDGI готов (DXR 1.1, {} ядер)", psos.len());
-        let gi = Gi { device, root, psos, heap, inc, blas: Vec::new(), frames: Default::default(), probes: None, outer: None, frame_counter: 0, debug_gain: 0.0, refl_out: None, refl_half: None, refl_srcs: [0; 3], ao: None, ao_ready: false };
+        let gi = Gi {
+            device,
+            root,
+            psos,
+            heap,
+            inc,
+            blas: Vec::new(),
+            frames: Default::default(),
+            probes: None,
+            outer: None,
+            frame_counter: 0,
+            debug_gain: 0.0,
+            refl_out: None,
+            refl_half: None,
+            refl_srcs: [0; 3],
+            ao: None,
+            ao_ready: false,
+        };
         if let Ok(device) = gi.device.cast::<ID3D12Device>() {
-            texture_srv(&device, None, DXGI_FORMAT_R16G16B16A16_FLOAT, gi.cpu(AO_SLOT));
+            texture_srv(
+                &device,
+                None,
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                gi.cpu(AO_SLOT),
+            );
         }
         gi.clear_outer_srvs();
         Ok(gi)
     }
 
     fn root_signature(device: &ID3D12Device5) -> Result<ID3D12RootSignature> {
-        let srv_atlases = D3D12_DESCRIPTOR_RANGE { RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV, NumDescriptors: 3, BaseShaderRegister: 3, RegisterSpace: 0, OffsetInDescriptorsFromTableStart: 0 };
-        let srv_ao = D3D12_DESCRIPTOR_RANGE { RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV, NumDescriptors: 1, BaseShaderRegister: 12, RegisterSpace: 0, OffsetInDescriptorsFromTableStart: 0 };
-        let srv_other = D3D12_DESCRIPTOR_RANGE { RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV, NumDescriptors: 2, BaseShaderRegister: 10, RegisterSpace: 0, OffsetInDescriptorsFromTableStart: 0 };
-        let uavs = D3D12_DESCRIPTOR_RANGE { RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV, NumDescriptors: 3, BaseShaderRegister: 0, RegisterSpace: 0, OffsetInDescriptorsFromTableStart: 0 };
-        let buffers = D3D12_DESCRIPTOR_RANGE { RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV, NumDescriptors: 2 * MAX_RT_MESHES, BaseShaderRegister: 0, RegisterSpace: 1, OffsetInDescriptorsFromTableStart: 0 };
+        let srv_atlases = D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: 3,
+            BaseShaderRegister: 3,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: 0,
+        };
+        let srv_ao = D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: 1,
+            BaseShaderRegister: 12,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: 0,
+        };
+        let srv_other = D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: 2,
+            BaseShaderRegister: 10,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: 0,
+        };
+        let uavs = D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+            NumDescriptors: 3,
+            BaseShaderRegister: 0,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: 0,
+        };
+        let buffers = D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: 2 * MAX_RT_MESHES,
+            BaseShaderRegister: 0,
+            RegisterSpace: 1,
+            OffsetInDescriptorsFromTableStart: 0,
+        };
         let refl = [
-            D3D12_DESCRIPTOR_RANGE { RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV, NumDescriptors: 4, BaseShaderRegister: 6, RegisterSpace: 0, OffsetInDescriptorsFromTableStart: 0 },
-            D3D12_DESCRIPTOR_RANGE { RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV, NumDescriptors: 2, BaseShaderRegister: 3, RegisterSpace: 0, OffsetInDescriptorsFromTableStart: 4 },
+            D3D12_DESCRIPTOR_RANGE {
+                RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+                NumDescriptors: 4,
+                BaseShaderRegister: 6,
+                RegisterSpace: 0,
+                OffsetInDescriptorsFromTableStart: 0,
+            },
+            D3D12_DESCRIPTOR_RANGE {
+                RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+                NumDescriptors: 2,
+                BaseShaderRegister: 3,
+                RegisterSpace: 0,
+                OffsetInDescriptorsFromTableStart: 4,
+            },
         ];
         let root_desc = |t: D3D12_ROOT_PARAMETER_TYPE, reg: u32| D3D12_ROOT_PARAMETER {
             ParameterType: t,
-            Anonymous: D3D12_ROOT_PARAMETER_0 { Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: reg, RegisterSpace: 0 } },
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Descriptor: D3D12_ROOT_DESCRIPTOR {
+                    ShaderRegister: reg,
+                    RegisterSpace: 0,
+                },
+            },
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
         };
         let table = |r: &D3D12_DESCRIPTOR_RANGE| D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
-            Anonymous: D3D12_ROOT_PARAMETER_0 { DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: r } },
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                    NumDescriptorRanges: 1,
+                    pDescriptorRanges: r,
+                },
+            },
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
         };
         // 0 — b0 константы, 1..3 — t0 TLAS, t1 инстансы, t2 фонари,
@@ -459,12 +656,23 @@ impl Gi {
             // 7 — отражения: t6..t9 + u3..u4; 8 — их константы b1
             D3D12_ROOT_PARAMETER {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
-                Anonymous: D3D12_ROOT_PARAMETER_0 { DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 2, pDescriptorRanges: refl.as_ptr() } },
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                        NumDescriptorRanges: 2,
+                        pDescriptorRanges: refl.as_ptr(),
+                    },
+                },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
             },
             D3D12_ROOT_PARAMETER {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
-                Anonymous: D3D12_ROOT_PARAMETER_0 { Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: 1, RegisterSpace: 0, Num32BitValues: (std::mem::size_of::<ReflConstants>() / 4) as u32 } },
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    Constants: D3D12_ROOT_CONSTANTS {
+                        ShaderRegister: 1,
+                        RegisterSpace: 0,
+                        Num32BitValues: (std::mem::size_of::<ReflConstants>() / 4) as u32,
+                    },
+                },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
             },
             // 9 — t10, t11: атласы другой сетки
@@ -481,29 +689,56 @@ impl Gi {
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
             ..Default::default()
         };
-        let desc = D3D12_ROOT_SIGNATURE_DESC { NumParameters: params.len() as u32, pParameters: params.as_ptr(), NumStaticSamplers: 1, pStaticSamplers: &sampler, Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE };
+        let desc = D3D12_ROOT_SIGNATURE_DESC {
+            NumParameters: params.len() as u32,
+            pParameters: params.as_ptr(),
+            NumStaticSamplers: 1,
+            pStaticSamplers: &sampler,
+            Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+        };
         unsafe {
             let mut blob: Option<ID3DBlob> = None;
             let mut error: Option<ID3DBlob> = None;
-            if let Err(e) = D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, Some(&mut error)) {
+            if let Err(e) = D3D12SerializeRootSignature(
+                &desc,
+                D3D_ROOT_SIGNATURE_VERSION_1,
+                &mut blob,
+                Some(&mut error),
+            ) {
                 if let Some(err) = error {
-                    eprintln!("[GI] root signature: {}", String::from_utf8_lossy(std::slice::from_raw_parts(err.GetBufferPointer() as *const u8, err.GetBufferSize())));
+                    eprintln!(
+                        "[GI] root signature: {}",
+                        String::from_utf8_lossy(std::slice::from_raw_parts(
+                            err.GetBufferPointer() as *const u8,
+                            err.GetBufferSize()
+                        ))
+                    );
                 }
                 return Err(e);
             }
             let blob = blob.unwrap();
-            device.CreateRootSignature(0, std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize()))
+            device.CreateRootSignature(
+                0,
+                std::slice::from_raw_parts(
+                    blob.GetBufferPointer() as *const u8,
+                    blob.GetBufferSize(),
+                ),
+            )
         }
     }
 
     fn cpu(&self, slot: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         let base = unsafe { self.heap.GetCPUDescriptorHandleForHeapStart() };
-        D3D12_CPU_DESCRIPTOR_HANDLE { ptr: base.ptr + (slot * self.inc) as usize }
+        D3D12_CPU_DESCRIPTOR_HANDLE {
+            ptr: base.ptr + (slot * self.inc) as usize,
+        }
     }
 
     fn gpu(&self, slot: u32) -> D3D12_GPU_DESCRIPTOR_HANDLE {
         let base = unsafe { self.heap.GetGPUDescriptorHandleForHeapStart() };
-        D3D12_GPU_DESCRIPTOR_HANDLE { ptr: base.ptr + (slot * self.inc) as u64 }
+        D3D12_GPU_DESCRIPTOR_HANDLE {
+            ptr: base.ptr + (slot * self.inc) as u64,
+        }
     }
 
     /// Задать объём (None — выключить). Атласы пересоздаются, если поменялась сетка.
@@ -553,7 +788,10 @@ impl Gi {
         let counts = v.counts();
         let probes = counts[0] * counts[1] * counts[2];
         if probes > MAX_PROBES {
-            eprintln!("[GI] слишком много проб ({}), максимум {} — увеличь шаг сетки", probes, MAX_PROBES);
+            eprintln!(
+                "[GI] слишком много проб ({}), максимум {} — увеличь шаг сетки",
+                probes, MAX_PROBES
+            );
             return Err(Error::from_hresult(HRESULT(0x80070057u32 as i32)));
         }
         let tiles = [counts[0] * counts[1], counts[2]];
@@ -573,9 +811,33 @@ impl Gi {
         texture_srv(&device, Some(&ray_data), RAY_FORMAT, self.cpu(slot + 5));
         println!(
             "[GI] сетка {}x{}x{} = {} проб, шаг {}, {} лучей на пробу, атласы {}x{} и {}x{}",
-            counts[0], counts[1], counts[2], probes, v.spacing, rays, irr_size[0], irr_size[1], dist_size[0], dist_size[1]
+            counts[0],
+            counts[1],
+            counts[2],
+            probes,
+            v.spacing,
+            rays,
+            irr_size[0],
+            irr_size[1],
+            dist_size[0],
+            dist_size[1]
         );
-        Ok(Probes { volume: GiVolume { rays_per_probe: rays, ..v }, counts, ray_data, irr, dist, irr_size, dist_size, cleared: false, atlases_srv: false, next_probe: 0, slot })
+        Ok(Probes {
+            volume: GiVolume {
+                rays_per_probe: rays,
+                ..v
+            },
+            counts,
+            ray_data,
+            irr,
+            dist,
+            irr_size,
+            dist_size,
+            cleared: false,
+            atlases_srv: false,
+            next_probe: 0,
+            slot,
+        })
     }
 
     /// Атласы для основного прохода (None — объёма нет).
@@ -592,7 +854,10 @@ impl Gi {
     /// или атласы ещё не готовы к чтению).
     pub(super) fn volume_gpu(&self) -> VolumeGpu {
         match &self.probes {
-            Some(p) if p.atlases_srv => VolumeGpu { _pad: [(self.debug_gain > 0.0) as u32 as f32, self.debug_gain], ..Self::volume_of(p) },
+            Some(p) if p.atlases_srv => VolumeGpu {
+                _pad: [(self.debug_gain > 0.0) as u32 as f32, self.debug_gain],
+                ..Self::volume_of(p)
+            },
             _ => VolumeGpu::default(),
         }
     }
@@ -621,7 +886,13 @@ impl Gi {
     }
 
     /// BLAS меша `index` (собирается в `list` при первом обращении).
-    fn ensure_blas(&mut self, list: &ID3D12GraphicsCommandList4, frame: usize, meshes: &[Mesh], index: usize) -> Result<bool> {
+    fn ensure_blas(
+        &mut self,
+        list: &ID3D12GraphicsCommandList4,
+        frame: usize,
+        meshes: &[Mesh],
+        index: usize,
+    ) -> Result<bool> {
         if index >= MAX_RT_MESHES as usize {
             return Ok(false);
         }
@@ -634,7 +905,9 @@ impl Gi {
         let mesh = &meshes[index];
         let vb = &mesh.vertex_buffer;
         let (index_count, ib_addr) = match &mesh.index_buffer {
-            Some(ib) if mesh.index_count >= 3 => (mesh.index_count, unsafe { ib.resource.GetGPUVirtualAddress() }),
+            Some(ib) if mesh.index_count >= 3 => (mesh.index_count, unsafe {
+                ib.resource.GetGPUVirtualAddress()
+            }),
             _ => (0, 0),
         };
         if (index_count == 0 && mesh.vertex_count < 3) || vb.vertex_stride == 0 {
@@ -646,12 +919,19 @@ impl Gi {
             Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
                 Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
                     Transform3x4: 0,
-                    IndexFormat: if index_count > 0 { DXGI_FORMAT_R32_UINT } else { DXGI_FORMAT_UNKNOWN },
+                    IndexFormat: if index_count > 0 {
+                        DXGI_FORMAT_R32_UINT
+                    } else {
+                        DXGI_FORMAT_UNKNOWN
+                    },
                     VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
                     IndexCount: index_count,
                     VertexCount: mesh.vertex_count,
                     IndexBuffer: ib_addr,
-                    VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE { StartAddress: unsafe { vb.resource.GetGPUVirtualAddress() }, StrideInBytes: vb.vertex_stride as u64 },
+                    VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE {
+                        StartAddress: unsafe { vb.resource.GetGPUVirtualAddress() },
+                        StrideInBytes: vb.vertex_stride as u64,
+                    },
                 },
             },
         };
@@ -660,12 +940,29 @@ impl Gi {
             Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
             NumDescs: 1,
             DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
-            Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { pGeometryDescs: &geom },
+            Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
+                pGeometryDescs: &geom,
+            },
         };
         let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
-        unsafe { self.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
-        let result = buffer(&self.device, info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)?;
-        let scratch = buffer(&self.device, info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)?;
+        unsafe {
+            self.device
+                .GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info)
+        };
+        let result = buffer(
+            &self.device,
+            info.ResultDataMaxSizeInBytes,
+            D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+        )?;
+        let scratch = buffer(
+            &self.device,
+            info.ScratchDataSizeInBytes,
+            D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        )?;
         unsafe {
             list.BuildRaytracingAccelerationStructure(
                 &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
@@ -690,7 +987,15 @@ impl Gi {
 
     /// Записать обновление проб в `list` (кадр `frame`). Ничего не делает,
     /// если объём не задан.
-    pub(super) fn record(&mut self, list: &ID3D12GraphicsCommandList, frame: usize, meshes: &[Mesh], draws: &[RtDraw], lighting: &RtLighting, inner_paused: bool) -> Result<()> {
+    pub(super) fn record(
+        &mut self,
+        list: &ID3D12GraphicsCommandList,
+        frame: usize,
+        meshes: &[Mesh],
+        draws: &[RtDraw],
+        lighting: &RtLighting,
+        inner_paused: bool,
+    ) -> Result<()> {
         self.frames[frame].garbage.clear();
         self.ao_ready = false;
         if self.probes.is_none() {
@@ -723,11 +1028,20 @@ impl Gi {
                 Transform: transform,
                 _bitfield1: (materials.len() as u32 & 0x00FF_FFFF) | (0xFF << 24),
                 // Двусторонние треугольники (как растеризация: CullMode NONE), все непрозрачные.
-                _bitfield2: ((D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE.0 | D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE.0) as u32) << 24,
-                AccelerationStructure: unsafe { self.blas[d.mesh].as_ref().unwrap().GetGPUVirtualAddress() },
+                _bitfield2: ((D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE.0
+                    | D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE.0)
+                    as u32)
+                    << 24,
+                AccelerationStructure: unsafe {
+                    self.blas[d.mesh].as_ref().unwrap().GetGPUVirtualAddress()
+                },
             });
             let base = d.albedo;
-            let albedo = [base[0] * d.tint[0], base[1] * d.tint[1], base[2] * d.tint[2]];
+            let albedo = [
+                base[0] * d.tint[0],
+                base[1] * d.tint[1],
+                base[2] * d.tint[2],
+            ];
             let e = mesh.material_emissive;
             // ИСПРАВЛЕНО: индекс внутри таблицы Buffers[] (она начинается с
             // HEAP_FIXED, см. SetComputeRootDescriptorTable(6, ...)), а не
@@ -738,7 +1052,11 @@ impl Gi {
                 albedo: [albedo[0].min(1.0), albedo[1].min(1.0), albedo[2].min(1.0)],
                 vertex_buffer: slot,
                 emissive: [e[0] * albedo[0], e[1] * albedo[1], e[2] * albedo[2]],
-                index_buffer: if mesh.index_buffer.is_some() && mesh.index_count >= 3 { slot + 1 } else { 0xFFFF_FFFF },
+                index_buffer: if mesh.index_buffer.is_some() && mesh.index_count >= 3 {
+                    slot + 1
+                } else {
+                    0xFFFF_FFFF
+                },
                 metallic: mesh.material_metallic,
                 _pad: [0; 3],
             });
@@ -755,11 +1073,32 @@ impl Gi {
         let none = D3D12_RESOURCE_FLAG_NONE;
         let read = D3D12_RESOURCE_STATE_GENERIC_READ;
         let f = &mut self.frames[frame];
-        let instances = ensure(&device, &mut f.instances, std::mem::size_of_val(descs.as_slice()) as u64, upload, none, read)?;
+        let instances = ensure(
+            &device,
+            &mut f.instances,
+            std::mem::size_of_val(descs.as_slice()) as u64,
+            upload,
+            none,
+            read,
+        )?;
         write(&instances, &descs)?;
-        let material_buf = ensure(&device, &mut f.materials, std::mem::size_of_val(materials.as_slice()) as u64, upload, none, read)?;
+        let material_buf = ensure(
+            &device,
+            &mut f.materials,
+            std::mem::size_of_val(materials.as_slice()) as u64,
+            upload,
+            none,
+            read,
+        )?;
         write(&material_buf, &materials)?;
-        let lights_buf = ensure(&device, &mut f.lights, (std::mem::size_of_val(lighting.lights) as u64).max(64), upload, none, read)?;
+        let lights_buf = ensure(
+            &device,
+            &mut f.lights,
+            (std::mem::size_of_val(lighting.lights) as u64).max(64),
+            upload,
+            none,
+            read,
+        )?;
         if !lighting.lights.is_empty() {
             write(&lights_buf, lighting.lights)?;
         }
@@ -770,13 +1109,29 @@ impl Gi {
             Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
             NumDescs: descs.len() as u32,
             DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
-            Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { InstanceDescs: unsafe { instances.GetGPUVirtualAddress() } },
+            Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
+                InstanceDescs: unsafe { instances.GetGPUVirtualAddress() },
+            },
         };
         let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
         unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
         let uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        let tlas = ensure(&device, &mut f.tlas, info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, uav, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)?;
-        let scratch = ensure(&device, &mut f.tlas_scratch, info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, uav, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)?;
+        let tlas = ensure(
+            &device,
+            &mut f.tlas,
+            info.ResultDataMaxSizeInBytes,
+            D3D12_HEAP_TYPE_DEFAULT,
+            uav,
+            D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+        )?;
+        let scratch = ensure(
+            &device,
+            &mut f.tlas_scratch,
+            info.ScratchDataSizeInBytes,
+            D3D12_HEAP_TYPE_DEFAULT,
+            uav,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        )?;
         unsafe {
             list.BuildRaytracingAccelerationStructure(
                 &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
@@ -794,7 +1149,8 @@ impl Gi {
         // временем пробы видят всю сферу, а не 128 точек).
         self.frame_counter += 1;
         let rotation = random_rotation(self.frame_counter);
-        let all_srv = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        let all_srv = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+            | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         let ua = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         unsafe {
             list.SetDescriptorHeaps(&[Some(self.heap.clone())]);
@@ -808,7 +1164,13 @@ impl Gi {
         // прошлого кадра — и свои, и другой сетки.
         for outer in [false, true] {
             let gpu0 = self.gpu(if outer { OUTER_SLOT } else { 0 });
-            let Some(p) = (if outer { self.outer.as_mut() } else { self.probes.as_mut() }) else { continue };
+            let Some(p) = (if outer {
+                self.outer.as_mut()
+            } else {
+                self.probes.as_mut()
+            }) else {
+                continue;
+            };
             unsafe {
                 if !p.cleared {
                     // Атласы ещё в UNORDERED_ACCESS (как созданы).
@@ -827,7 +1189,11 @@ impl Gi {
             }
         }
         for outer in [false, true] {
-            let (p, o) = if outer { (self.outer.as_mut(), self.probes.as_ref()) } else { (self.probes.as_mut(), self.outer.as_ref()) };
+            let (p, o) = if outer {
+                (self.outer.as_mut(), self.probes.as_ref())
+            } else {
+                (self.probes.as_mut(), self.outer.as_ref())
+            };
             let Some(p) = p else { continue };
             let other = o.map(Self::volume_of).unwrap_or_default();
             let other_slot = o.map(|o| o.slot).unwrap_or(OUTER_SLOT);
@@ -855,7 +1221,18 @@ impl Gi {
                 light_profiles: lighting.light_profiles,
             };
             let f = &mut self.frames[frame];
-            let cb = ensure(&device, if outer { &mut f.constants_outer } else { &mut f.constants }, 1024, upload, none, read)?;
+            let cb = ensure(
+                &device,
+                if outer {
+                    &mut f.constants_outer
+                } else {
+                    &mut f.constants
+                },
+                1024,
+                upload,
+                none,
+                read,
+            )?;
             write(&cb, std::slice::from_ref(&constants))?;
             // основная сетка на паузе (игрок снаружи): её пробы не обновляем,
             // константы нужны проходу отражений
@@ -869,7 +1246,9 @@ impl Gi {
             let (ray_data, irr, dist) = (&p.ray_data, &p.irr, &p.dist);
             let base = |slot: u32| {
                 let start = unsafe { self.heap.GetGPUDescriptorHandleForHeapStart() };
-                D3D12_GPU_DESCRIPTOR_HANDLE { ptr: start.ptr + (slot * self.inc) as u64 }
+                D3D12_GPU_DESCRIPTOR_HANDLE {
+                    ptr: start.ptr + (slot * self.inc) as u64,
+                }
             };
             unsafe {
                 list.SetComputeRootConstantBufferView(0, cb.GetGPUVirtualAddress());
@@ -880,7 +1259,14 @@ impl Gi {
                 list.SetPipelineState(&self.psos[K_TRACE]);
                 list.Dispatch(rays.div_ceil(32), probe_count, 1);
 
-                transitions(&list, &[(ray_data, ua, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE), (irr, all_srv, ua), (dist, all_srv, ua)]);
+                transitions(
+                    &list,
+                    &[
+                        (ray_data, ua, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                        (irr, all_srv, ua),
+                        (dist, all_srv, ua),
+                    ],
+                );
                 list.SetPipelineState(&self.psos[K_IRR]);
                 list.Dispatch(probe_count, 1, 1);
                 list.SetPipelineState(&self.psos[K_DIST]);
@@ -891,7 +1277,14 @@ impl Gi {
                 list.SetPipelineState(&self.psos[K_BORDER_DIST]);
                 list.Dispatch(probe_count, 1, 1);
                 uav_barrier(&list, None);
-                transitions(&list, &[(ray_data, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, ua), (irr, ua, all_srv), (dist, ua, all_srv)]);
+                transitions(
+                    &list,
+                    &[
+                        (ray_data, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, ua),
+                        (irr, ua, all_srv),
+                        (dist, ua, all_srv),
+                    ],
+                );
             }
         }
         Ok(())
@@ -905,22 +1298,62 @@ impl Gi {
     /// (hdr_resolved). Нужны TLAS и константы, записанные `record` этого
     /// же кадра; без них — false (кадр не тронут).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn record_reflections(&mut self, list: &ID3D12GraphicsCommandList, frame: usize, spec: &ID3D12Resource, normal: &ID3D12Resource, color: &ID3D12Resource, size: [u32; 2], inv_view_proj: Mat4, cam_pos: Vec3, max_roughness: f32) -> Result<bool> {
+    pub(super) fn record_reflections(
+        &mut self,
+        list: &ID3D12GraphicsCommandList,
+        frame: usize,
+        spec: &ID3D12Resource,
+        normal: &ID3D12Resource,
+        color: &ID3D12Resource,
+        size: [u32; 2],
+        inv_view_proj: Mat4,
+        cam_pos: Vec3,
+        max_roughness: f32,
+    ) -> Result<bool> {
         if self.probes.is_none() {
             return Ok(false);
         }
         let f = &self.frames[frame];
-        let (Some(cb), Some(tlas), Some(materials), Some(lights)) = (f.constants.resource.clone(), f.tlas.resource.clone(), f.materials.resource.clone(), f.lights.resource.clone()) else {
+        let (Some(cb), Some(tlas), Some(materials), Some(lights)) = (
+            f.constants.resource.clone(),
+            f.tlas.resource.clone(),
+            f.materials.resource.clone(),
+            f.lights.resource.clone(),
+        ) else {
             return Ok(false);
         };
         let list4: ID3D12GraphicsCommandList4 = list.cast()?;
         let [w, h] = size;
-        if !self.refl_out.as_ref().is_some_and(|(_, ow, oh)| *ow == w && *oh == h) {
+        if !self
+            .refl_out
+            .as_ref()
+            .is_some_and(|(_, ow, oh)| *ow == w && *oh == h)
+        {
             let t = texture(&self.device, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
-            texture_uav(&self.device, &t, DXGI_FORMAT_R16G16B16A16_FLOAT, self.cpu(REFL_SLOT + 4));
-            let half = texture(&self.device, w.div_ceil(2), h.div_ceil(2), DXGI_FORMAT_R16G16B16A16_FLOAT)?;
-            texture_srv(&self.device, Some(&half), DXGI_FORMAT_R16G16B16A16_FLOAT, self.cpu(REFL_SLOT + 3));
-            texture_uav(&self.device, &half, DXGI_FORMAT_R16G16B16A16_FLOAT, self.cpu(REFL_SLOT + 5));
+            texture_uav(
+                &self.device,
+                &t,
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                self.cpu(REFL_SLOT + 4),
+            );
+            let half = texture(
+                &self.device,
+                w.div_ceil(2),
+                h.div_ceil(2),
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+            )?;
+            texture_srv(
+                &self.device,
+                Some(&half),
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                self.cpu(REFL_SLOT + 3),
+            );
+            texture_uav(
+                &self.device,
+                &half,
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                self.cpu(REFL_SLOT + 5),
+            );
             // прежний выход может читать кадр в полёте — освободится вместе с
             // мусором этого слота кадра (после его fence)
             if let Some((old, _, _)) = self.refl_out.replace((t, w, h)) {
@@ -933,14 +1366,20 @@ impl Gi {
         for (k, r) in [spec, normal, color].into_iter().enumerate() {
             let ptr = r.as_raw() as usize;
             if self.refl_srcs[k] != ptr {
-                texture_srv(&self.device, Some(r), DXGI_FORMAT_R16G16B16A16_FLOAT, self.cpu(REFL_SLOT + k as u32));
+                texture_srv(
+                    &self.device,
+                    Some(r),
+                    DXGI_FORMAT_R16G16B16A16_FLOAT,
+                    self.cpu(REFL_SLOT + k as u32),
+                );
                 self.refl_srcs[k] = ptr;
             }
         }
         let out = self.refl_out.as_ref().unwrap().0.clone();
         let half = self.refl_half.clone().unwrap();
         let pixel = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        let all_srv = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        let all_srv = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+            | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         let ua = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         let c = ReflConstants {
             inv_view_proj: inv_view_proj.to_cols_array(),
@@ -950,7 +1389,14 @@ impl Gi {
             max_roughness,
             ao: if self.ao_ready { 1.0 } else { 0.0 },
         };
-        transitions(&list4, &[(spec, pixel, all_srv), (normal, pixel, all_srv), (color, pixel, all_srv)]);
+        transitions(
+            &list4,
+            &[
+                (spec, pixel, all_srv),
+                (normal, pixel, all_srv),
+                (color, pixel, all_srv),
+            ],
+        );
         unsafe {
             list.SetDescriptorHeaps(&[Some(self.heap.clone())]);
             list.SetComputeRootSignature(&self.root);
@@ -964,19 +1410,44 @@ impl Gi {
             list.SetComputeRootDescriptorTable(7, self.gpu(REFL_SLOT));
             list.SetComputeRootDescriptorTable(9, self.gpu(OUTER_SLOT + 3));
             list.SetComputeRootDescriptorTable(10, self.gpu(AO_SLOT));
-            list.SetComputeRoot32BitConstants(8, (std::mem::size_of::<ReflConstants>() / 4) as u32, &c as *const _ as *const _, 0);
+            list.SetComputeRoot32BitConstants(
+                8,
+                (std::mem::size_of::<ReflConstants>() / 4) as u32,
+                &c as *const _ as *const _,
+                0,
+            );
             list.SetPipelineState(&self.psos[K_REFL]);
             list.Dispatch(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
         }
-        transitions(&list4, &[(&half, ua, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+        transitions(
+            &list4,
+            &[(&half, ua, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)],
+        );
         unsafe {
             list.SetPipelineState(&self.psos[K_REFL_RESOLVE]);
             list.Dispatch(w.div_ceil(8), h.div_ceil(8), 1);
         }
-        transitions(&list4, &[(&half, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, ua)]);
-        transitions(&list4, &[(&out, ua, D3D12_RESOURCE_STATE_COPY_SOURCE), (color, all_srv, D3D12_RESOURCE_STATE_COPY_DEST), (spec, all_srv, pixel), (normal, all_srv, pixel)]);
+        transitions(
+            &list4,
+            &[(&half, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, ua)],
+        );
+        transitions(
+            &list4,
+            &[
+                (&out, ua, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                (color, all_srv, D3D12_RESOURCE_STATE_COPY_DEST),
+                (spec, all_srv, pixel),
+                (normal, all_srv, pixel),
+            ],
+        );
         unsafe { list.CopyResource(color, &out) };
-        transitions(&list4, &[(&out, D3D12_RESOURCE_STATE_COPY_SOURCE, ua), (color, D3D12_RESOURCE_STATE_COPY_DEST, pixel)]);
+        transitions(
+            &list4,
+            &[
+                (&out, D3D12_RESOURCE_STATE_COPY_SOURCE, ua),
+                (color, D3D12_RESOURCE_STATE_COPY_DEST, pixel),
+            ],
+        );
         Ok(true)
     }
 }
@@ -988,12 +1459,30 @@ impl Gi {
     /// половина кадра. После вызова `dest` в PIXEL_SHADER_RESOURCE. Нужны TLAS и
     /// константы `record` этого кадра; без них — false, ничего не тронуто.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn record_ao(&mut self, list: &ID3D12GraphicsCommandList, frame: usize, normal: &ID3D12Resource, dest: &ID3D12Resource, dest_state: D3D12_RESOURCE_STATES, full_size: [u32; 2], ao_size: [u32; 2], inv_view_proj: Mat4, cam_pos: Vec3, radius: f32, power: f32) -> Result<bool> {
+    pub(super) fn record_ao(
+        &mut self,
+        list: &ID3D12GraphicsCommandList,
+        frame: usize,
+        normal: &ID3D12Resource,
+        dest: &ID3D12Resource,
+        dest_state: D3D12_RESOURCE_STATES,
+        full_size: [u32; 2],
+        ao_size: [u32; 2],
+        inv_view_proj: Mat4,
+        cam_pos: Vec3,
+        radius: f32,
+        power: f32,
+    ) -> Result<bool> {
         if self.probes.is_none() {
             return Ok(false);
         }
         let f = &self.frames[frame];
-        let (Some(cb), Some(tlas), Some(materials), Some(lights)) = (f.constants.resource.clone(), f.tlas.resource.clone(), f.materials.resource.clone(), f.lights.resource.clone()) else {
+        let (Some(cb), Some(tlas), Some(materials), Some(lights)) = (
+            f.constants.resource.clone(),
+            f.tlas.resource.clone(),
+            f.materials.resource.clone(),
+            f.lights.resource.clone(),
+        ) else {
             return Ok(false);
         };
         let format = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -1007,7 +1496,13 @@ impl Gi {
             texture_uav(&self.device, &raw, format, self.cpu(AO_SLOT + 5));
             texture_srv(&device, None, format, self.cpu(AO_SLOT + 2));
             // прежние может читать кадр в полёте — освободятся с мусором этого слота
-            if let Some(old) = self.ao.replace(AoTargets { out, raw, size: ao_size, normal: 0, out_srv: false }) {
+            if let Some(old) = self.ao.replace(AoTargets {
+                out,
+                raw,
+                size: ao_size,
+                normal: 0,
+                out_srv: false,
+            }) {
                 self.frames[frame].garbage.push(old.out);
                 self.frames[frame].garbage.push(old.raw);
             }
@@ -1047,7 +1542,12 @@ impl Gi {
             list.SetComputeRootShaderResourceView(3, lights.GetGPUVirtualAddress());
             list.SetComputeRootDescriptorTable(6, self.gpu(HEAP_FIXED));
             list.SetComputeRootDescriptorTable(7, self.gpu(AO_SLOT));
-            list.SetComputeRoot32BitConstants(8, (std::mem::size_of::<ReflConstants>() / 4) as u32, &c as *const _ as *const _, 0);
+            list.SetComputeRoot32BitConstants(
+                8,
+                (std::mem::size_of::<ReflConstants>() / 4) as u32,
+                &c as *const _ as *const _,
+                0,
+            );
             list.SetPipelineState(&self.psos[K_AO]);
             list.Dispatch(ao_size[0].div_ceil(8), ao_size[1].div_ceil(8), 1);
         }
@@ -1056,9 +1556,20 @@ impl Gi {
             list.SetPipelineState(&self.psos[K_AO_BLUR]);
             list.Dispatch(ao_size[0].div_ceil(8), ao_size[1].div_ceil(8), 1);
         }
-        transitions(&list4, &[(&raw, non_pixel, ua), (&out, ua, copy_src), (dest, dest_state, copy_dst), (normal, all_srv, pixel)]);
+        transitions(
+            &list4,
+            &[
+                (&raw, non_pixel, ua),
+                (&out, ua, copy_src),
+                (dest, dest_state, copy_dst),
+                (normal, all_srv, pixel),
+            ],
+        );
         unsafe { list.CopyResource(dest, &out) };
-        transitions(&list4, &[(&out, copy_src, non_pixel), (dest, copy_dst, pixel)]);
+        transitions(
+            &list4,
+            &[(&out, copy_src, non_pixel), (dest, copy_dst, pixel)],
+        );
         let a = self.ao.as_mut().unwrap();
         a.out_srv = true;
         self.ao_ready = true;
@@ -1078,7 +1589,13 @@ fn random_rotation(seed: u64) -> Quat {
     let (u1, u2, u3) = (next(), next(), next());
     let tau = std::f32::consts::TAU;
     let (a, b) = ((1.0 - u1).sqrt(), u1.sqrt());
-    Quat::from_xyzw(a * (tau * u2).sin(), a * (tau * u2).cos(), b * (tau * u3).sin(), b * (tau * u3).cos()).normalize()
+    Quat::from_xyzw(
+        a * (tau * u2).sin(),
+        a * (tau * u2).cos(),
+        b * (tau * u3).sin(),
+        b * (tau * u3).cos(),
+    )
+    .normalize()
 }
 
 impl super::AlkashEngine {
@@ -1097,7 +1614,9 @@ impl super::AlkashEngine {
                 }
             }
         }
-        let Some(gi) = self.gi.as_mut() else { return false };
+        let Some(gi) = self.gi.as_mut() else {
+            return false;
+        };
         // Атласы читает кадр в полёте — сначала дождаться GPU.
         self.wait_for_all_frames_idle_before_realloc();
         let ok = self.gi.as_mut().unwrap().set_volume(volume).is_ok();
@@ -1123,15 +1642,37 @@ impl super::AlkashEngine {
     /// shadow_srv_heap); без объёма — пустые SRV (шейдер их не читает,
     /// но таблица должна быть целиком валидной).
     pub(super) fn write_gi_srvs(&self) {
-        let (Some(heap), Ok(device)) = (&self.shadow_srv_heap, crate::get_device()) else { return };
+        let (Some(heap), Ok(device)) = (&self.shadow_srv_heap, crate::get_device()) else {
+            return;
+        };
         let size = crate::STATE.lock().unwrap().cbv_srv_uav_descriptor_size;
         let atlases = self.gi.as_ref().and_then(|g| g.atlases());
         let slot = |s: usize| crate::heap::DescriptorHeap::get_cpu_handle(heap, s as u32, size);
-        texture_srv(&device, atlases.map(|a| a.0), IRR_FORMAT, slot(super::GI_IRRADIANCE_SLOT));
-        texture_srv(&device, atlases.map(|a| a.1), DIST_FORMAT, slot(super::GI_DISTANCE_SLOT));
+        texture_srv(
+            &device,
+            atlases.map(|a| a.0),
+            IRR_FORMAT,
+            slot(super::GI_IRRADIANCE_SLOT),
+        );
+        texture_srv(
+            &device,
+            atlases.map(|a| a.1),
+            DIST_FORMAT,
+            slot(super::GI_DISTANCE_SLOT),
+        );
         let outer = self.gi.as_ref().and_then(|g| g.outer_atlases());
-        texture_srv(&device, outer.map(|a| a.0), IRR_FORMAT, slot(super::GI_OUTER_IRRADIANCE_SLOT));
-        texture_srv(&device, outer.map(|a| a.1), DIST_FORMAT, slot(super::GI_OUTER_DISTANCE_SLOT));
+        texture_srv(
+            &device,
+            outer.map(|a| a.0),
+            IRR_FORMAT,
+            slot(super::GI_OUTER_IRRADIANCE_SLOT),
+        );
+        texture_srv(
+            &device,
+            outer.map(|a| a.1),
+            DIST_FORMAT,
+            slot(super::GI_OUTER_DISTANCE_SLOT),
+        );
         // ДОБАВЛЕНО (forward-декали): их слоты в той же таблице — после
         // перевыделения хипа пишутся заново вместе с атласами проб
         self.write_decal_srvs();
@@ -1150,9 +1691,17 @@ impl super::AlkashEngine {
         let tex = mesh
             .albedo_srv_index
             .and_then(|slot| slot.checked_sub(super::SHADOW_TABLE_SLOTS as u32))
-            .and_then(|i| self.material_texture_avg.get(i as usize))
+            .and_then(|i| {
+                self.material_texture_avg
+                    .get(i as usize)
+                    .and_then(Option::as_ref)
+            })
             .copied()
             .unwrap_or([1.0; 3]);
-        [mesh.avg_color[0] * tex[0], mesh.avg_color[1] * tex[1], mesh.avg_color[2] * tex[2]]
+        [
+            mesh.avg_color[0] * tex[0],
+            mesh.avg_color[1] * tex[1],
+            mesh.avg_color[2] * tex[2],
+        ]
     }
 }

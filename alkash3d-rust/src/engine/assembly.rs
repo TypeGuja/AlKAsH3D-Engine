@@ -9,10 +9,10 @@
 //! (стриминг мира) и `asset_loading.rs` (загрузка .altex) по разным
 //! файлам, хотя оба используют один и тот же `AlkashEngine`.
 
-use std::path::{Path, PathBuf};
+use super::AlkashEngine;
 use crate::alasm_format::{AlasmFile, PartRecord, NONE_ID};
 use crate::plugin::{joint_type, ConstraintDesc, PhysicsBody};
-use super::AlkashEngine;
+use std::path::{Path, PathBuf};
 
 /// Одна физически заспавненная деталь сборки — хендл для дальнейшей игры
 /// с ней: снять деталь вручную (`AlkashEngine::remove_constraint`),
@@ -46,7 +46,10 @@ impl AssemblyHandle {
     /// к чему-то ещё извне (например колесо — к ступице через
     /// `add_hinge_joint(hub_body, handle.root_body_id()?, ...)`).
     pub fn root_body_id(&self) -> Option<i32> {
-        self.parts.iter().find(|p| p.constraint_id.is_none()).map(|p| p.body_id)
+        self.parts
+            .iter()
+            .find(|p| p.constraint_id.is_none())
+            .map(|p| p.body_id)
     }
 }
 
@@ -65,23 +68,40 @@ impl AlkashEngine {
     /// собрать "сборку" из одних мешей без физики не имело бы смысла
     /// (тогда это обычная статичная геометрия — для неё есть
     /// `spawn_static_mesh`/world streaming).
-    pub fn spawn_assembly(&mut self, alasm_path: &str, world_position: [f32; 3]) -> Option<AssemblyHandle> {
+    pub fn spawn_assembly(
+        &mut self,
+        alasm_path: &str,
+        world_position: [f32; 3],
+    ) -> Option<AssemblyHandle> {
         if self.physics.is_none() {
-            eprintln!("[ENGINE] spawn_assembly('{}') вызван до init_physics() — сборка не заспавнена", alasm_path);
+            eprintln!(
+                "[ENGINE] spawn_assembly('{}') вызван до init_physics() — сборка не заспавнена",
+                alasm_path
+            );
             return None;
         }
         let asm = match AlasmFile::load(alasm_path) {
             Ok(a) => a,
             Err(e) => {
-                eprintln!("[ENGINE] не удалось загрузить .alasm '{}': {}", alasm_path, e);
+                eprintln!(
+                    "[ENGINE] не удалось загрузить .alasm '{}': {}",
+                    alasm_path, e
+                );
                 return None;
             }
         };
-        let base_dir = Path::new(alasm_path).parent().map(Path::to_path_buf).unwrap_or_default();
+        let base_dir = Path::new(alasm_path)
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
 
         let mut handle = AssemblyHandle::default();
         self.spawn_assembly_into(&asm, &base_dir, world_position, &mut handle);
-        if handle.parts.is_empty() { None } else { Some(handle) }
+        if handle.parts.is_empty() {
+            None
+        } else {
+            Some(handle)
+        }
     }
 
     /// Рекурсивный спавн одной сборки (уже прочитанной в память) — общая
@@ -201,7 +221,11 @@ impl AlkashEngine {
                 angular_velocity: [0.0; 3],
                 angular_acceleration: [0.0; 3],
                 mass: part.mass,
-                inv_mass: if part.mass > 0.0 { 1.0 / part.mass } else { 0.0 },
+                inv_mass: if part.mass > 0.0 {
+                    1.0 / part.mass
+                } else {
+                    0.0
+                },
                 restitution: part.restitution,
                 friction: part.friction,
                 linear_damping: 0.02,
@@ -231,7 +255,12 @@ impl AlkashEngine {
                 continue;
             };
 
-            let entity = self.spawn_static_mesh(mesh_index, part_world_pos, part.local_rotation, [1.0, 1.0, 1.0]);
+            let entity = self.spawn_static_mesh(
+                mesh_index,
+                part_world_pos,
+                part.local_rotation,
+                [1.0, 1.0, 1.0],
+            );
             self.physics_links.push((body_id, entity));
 
             let constraint_id = parent_body.and_then(|parent_body_id| {
@@ -253,14 +282,28 @@ impl AlkashEngine {
     /// встроенной под-сборки к внешнему родителю (см. вызовы выше),
     /// чтобы поведение "какой тип соединения/порог разрушения" не
     /// расходилось между двумя путями.
-    fn create_assembly_joint(&mut self, part: &PartRecord, parent_body_id: i32, body_id: i32) -> Option<i32> {
+    fn create_assembly_joint(
+        &mut self,
+        part: &PartRecord,
+        parent_body_id: i32,
+        body_id: i32,
+    ) -> Option<i32> {
         match part.joint_type {
             joint_type::HINGE => self.add_hinge_joint(
-                parent_body_id, body_id, part.anchor_a, part.anchor_b, part.axis,
-                part.break_impulse_linear, part.break_impulse_angular,
+                parent_body_id,
+                body_id,
+                part.anchor_a,
+                part.anchor_b,
+                part.axis,
+                part.break_impulse_linear,
+                part.break_impulse_angular,
             ),
             joint_type::BALL => self.add_ball_joint(
-                parent_body_id, body_id, part.anchor_a, part.anchor_b, part.break_impulse_linear,
+                parent_body_id,
+                body_id,
+                part.anchor_a,
+                part.anchor_b,
+                part.break_impulse_linear,
             ),
             joint_type::SLIDER => self.add_constraint(&ConstraintDesc {
                 body_a: parent_body_id,
@@ -277,8 +320,12 @@ impl AlkashEngine {
             // FIXED и любое нераспознанное значение — самый частый случай
             // для крепежа (болты/сварка), безопасный дефолт.
             _ => self.add_fixed_joint(
-                parent_body_id, body_id, part.anchor_a, part.anchor_b,
-                part.break_impulse_linear, part.break_impulse_angular,
+                parent_body_id,
+                body_id,
+                part.anchor_a,
+                part.anchor_b,
+                part.break_impulse_linear,
+                part.break_impulse_angular,
             ),
         }
     }

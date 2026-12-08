@@ -10,7 +10,9 @@
 //! здесь они объединены логически, т.к. обе относятся к одному и тому же
 //! "API геометрии сцены".
 
-use super::{AlkashEngine, Mesh, LodGroup};
+use super::{AlkashEngine, LodGroup, Mesh, Vertex};
+
+static TRACE_MESH_ADDITIONS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 impl AlkashEngine {
     /// Удобный конструктор: создаёт сущность в ECS-сцене и сразу вешает на
@@ -88,7 +90,12 @@ impl AlkashEngine {
     /// симуляцию в `car_sim.rs` — см. подробное обоснование в шапке того
     /// файла — поэтому нужен способ каждый кадр записать её результат в
     /// Transform сущности, не трогая `engine.scene` напрямую из bin-файла).
-    pub fn set_entity_transform(&mut self, id: crate::scene::EntityId, position: [f32; 3], rotation: [f32; 3]) {
+    pub fn set_entity_transform(
+        &mut self,
+        id: crate::scene::EntityId,
+        position: [f32; 3],
+        rotation: [f32; 3],
+    ) {
         if let Some(t) = self.scene.transform_mut(id) {
             t.position = position;
             t.rotation = rotation;
@@ -106,8 +113,49 @@ impl AlkashEngine {
 
     pub fn add_mesh(&mut self, mesh: Mesh) -> usize {
         self.meshes.push(mesh);
-        println!("[ENGINE] Mesh added, total meshes: {}", self.meshes.len());
+        if *TRACE_MESH_ADDITIONS
+            .get_or_init(|| std::env::var_os("ALKASH3D_TRACE_MESH_ADDITIONS").is_some())
+        {
+            println!("[ENGINE] Mesh added, total meshes: {}", self.meshes.len());
+        }
         self.meshes.len() - 1
+    }
+
+    /// Освободить GPU-буферы мешей, которые больше не используются сценой.
+    /// Индексы остаются стабильными: слот заменяется нулевым мешем. Вызывать
+    /// после обновления `mesh_instances`; GPU предварительно дожидается
+    /// завершения кадров. Вернёт только действительно освобождённые индексы.
+    pub fn release_unused_meshes(&mut self, indices: &[usize]) -> Vec<usize> {
+        let mut used = std::collections::HashSet::new();
+        used.extend(self.mesh_instances.iter().map(|i| i.mesh_index));
+        used.extend(self.scene.referenced_mesh_indices());
+        for (&base, group) in &self.lod_groups {
+            used.insert(base);
+            used.extend(group.mesh_indices.iter().copied());
+        }
+
+        let mut candidates: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&i| i < self.meshes.len() && !used.contains(&i))
+            .collect();
+        candidates.sort_unstable();
+        candidates.dedup();
+        if candidates.is_empty() {
+            return candidates;
+        }
+
+        self.wait_for_all_frames_idle_before_realloc();
+        let Ok(mut empty) = Mesh::from_vertices(&[Vertex::new(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0)]) else {
+            return Vec::new();
+        };
+        empty.vertex_count = 0;
+        empty.index_count = 0;
+        empty.index_buffer = None;
+        for &i in &candidates {
+            self.meshes[i] = empty.clone();
+        }
+        candidates
     }
 
     /// ДОБАВЛЕНО (геометрия в видеопамяти): перенести буферы мешей из
@@ -123,7 +171,12 @@ impl AlkashEngine {
             return Ok(0);
         }
         self.wait_for_all_frames_idle_before_realloc();
-        let sources: Vec<&crate::buffer::Buffer> = self.meshes.iter().filter(|m| !m.cpu_writable).flat_map(|m| std::iter::once(&m.vertex_buffer).chain(m.index_buffer.as_ref())).collect();
+        let sources: Vec<&crate::buffer::Buffer> = self
+            .meshes
+            .iter()
+            .filter(|m| !m.cpu_writable)
+            .flat_map(|m| std::iter::once(&m.vertex_buffer).chain(m.index_buffer.as_ref()))
+            .collect();
         let bytes = sources.iter().map(|b| b.size).sum();
         let mut copies = crate::buffer::Buffer::copies_in_video_memory(&sources)?.into_iter();
         for mesh in self.meshes.iter_mut().filter(|m| !m.cpu_writable) {
@@ -144,14 +197,22 @@ impl AlkashEngine {
         if first >= self.meshes.len() || std::env::var("ALKASH3D_VRAM").is_ok_and(|v| v == "0") {
             return;
         }
-        let sources: Vec<&crate::buffer::Buffer> = self.meshes[first..].iter().filter(|m| !m.cpu_writable).flat_map(|m| std::iter::once(&m.vertex_buffer).chain(m.index_buffer.as_ref())).collect();
+        let sources: Vec<&crate::buffer::Buffer> = self.meshes[first..]
+            .iter()
+            .filter(|m| !m.cpu_writable)
+            .flat_map(|m| std::iter::once(&m.vertex_buffer).chain(m.index_buffer.as_ref()))
+            .collect();
         if sources.is_empty() {
             return;
         }
-        let (copies, pending) = match crate::buffer::Buffer::copies_in_video_memory_nowait(&sources) {
+        let (copies, pending) = match crate::buffer::Buffer::copies_in_video_memory_nowait(&sources)
+        {
             Ok(result) => result,
             Err(e) => {
-                eprintln!("[ENGINE] WARNING: меши чанка остались в оперативной памяти: {:?}", e);
+                eprintln!(
+                    "[ENGINE] WARNING: меши чанка остались в оперативной памяти: {:?}",
+                    e
+                );
                 return;
             }
         };
@@ -313,7 +374,13 @@ impl AlkashEngine {
             }
         }
         let key = mesh_indices[0];
-        self.lod_groups.insert(key, LodGroup { mesh_indices, distances });
+        self.lod_groups.insert(
+            key,
+            LodGroup {
+                mesh_indices,
+                distances,
+            },
+        );
         println!("[ENGINE] ✓ LOD-группа добавлена для меша #{}", key);
     }
 }

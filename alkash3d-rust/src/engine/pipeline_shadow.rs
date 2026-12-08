@@ -8,18 +8,18 @@
 //! монолита `impl AlkashEngine` на подсистемы). Перенос дословный, тела
 //! методов не менялись.
 
+use super::{
+    AlkashEngine, MAX_POINT_SHADOWS, NUM_CASCADES, POINT_SHADOW_ATLAS_RESOLUTION,
+    POINT_SHADOW_ATLAS_SLOT, SHADOW_MAP_RESOLUTION, SHADOW_TABLE_SLOTS,
+    SPOT_SHADOW_ATLAS_RESOLUTION, SPOT_SHADOW_ATLAS_SLOT, SPOT_SHADOW_NEAR,
+};
+use crate::math::{Mat4, Vec3};
+use crate::shader::ShaderBlob;
+use crate::Buffer;
+use crate::STATE;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D12::*;
-use crate::STATE;
-use crate::shader::ShaderBlob;
-use crate::math::{Vec3, Mat4};
-use crate::Buffer;
-use super::{
-    AlkashEngine, NUM_CASCADES, SHADOW_MAP_RESOLUTION, SHADOW_TABLE_SLOTS, SPOT_SHADOW_ATLAS_SLOT,
-    SPOT_SHADOW_ATLAS_RESOLUTION, SPOT_SHADOW_NEAR,
-    POINT_SHADOW_ATLAS_SLOT, POINT_SHADOW_ATLAS_RESOLUTION, MAX_POINT_SHADOWS,
-};
 
 impl AlkashEngine {
     /// ОБНОВЛЕНО (каскадные тени / CSM — расширение Фазы 6): создаёт
@@ -36,7 +36,8 @@ impl AlkashEngine {
         // слоте SPOT_SHADOW_ATLAS_SLOT сразу за каскадами, материалы
         // начинаются с SHADOW_TABLE_SLOTS (см. ensure_material_srv_capacity).
         let dsv_heap = crate::heap::DescriptorHeap::create_dsv_heap(SHADOW_TABLE_SLOTS as u32)?;
-        let srv_heap = crate::heap::DescriptorHeap::create_cbv_srv_uav_heap(SHADOW_TABLE_SLOTS as u32)?;
+        let srv_heap =
+            crate::heap::DescriptorHeap::create_cbv_srv_uav_heap(SHADOW_TABLE_SLOTS as u32)?;
 
         let dsv_size = {
             let state = STATE.lock().unwrap();
@@ -48,12 +49,18 @@ impl AlkashEngine {
         };
 
         for cascade in 0..NUM_CASCADES {
-            let shadow_map = crate::render::RenderTexture::create_shadow_map(SHADOW_MAP_RESOLUTION)?;
+            let shadow_map =
+                crate::render::RenderTexture::create_shadow_map(SHADOW_MAP_RESOLUTION)?;
 
-            let dsv = crate::heap::DescriptorHeap::get_cpu_handle(&dsv_heap, cascade as u32, dsv_size);
+            let dsv =
+                crate::heap::DescriptorHeap::get_cpu_handle(&dsv_heap, cascade as u32, dsv_size);
             shadow_map.create_dsv(dsv)?;
 
-            let srv_cpu = crate::heap::DescriptorHeap::get_cpu_handle(&srv_heap, cascade as u32, cbv_srv_uav_size);
+            let srv_cpu = crate::heap::DescriptorHeap::get_cpu_handle(
+                &srv_heap,
+                cascade as u32,
+                cbv_srv_uav_size,
+            );
             shadow_map.create_shadow_srv(srv_cpu)?;
 
             self.shadow_maps[cascade] = Some(shadow_map);
@@ -66,18 +73,35 @@ impl AlkashEngine {
         // текстур, плитка выбирается viewport'ом при записи и UV-смещением
         // при чтении.
         let atlas = crate::render::RenderTexture::create_shadow_map(SPOT_SHADOW_ATLAS_RESOLUTION)?;
-        let atlas_dsv = crate::heap::DescriptorHeap::get_cpu_handle(&dsv_heap, SPOT_SHADOW_ATLAS_SLOT as u32, dsv_size);
+        let atlas_dsv = crate::heap::DescriptorHeap::get_cpu_handle(
+            &dsv_heap,
+            SPOT_SHADOW_ATLAS_SLOT as u32,
+            dsv_size,
+        );
         atlas.create_dsv(atlas_dsv)?;
-        let atlas_srv = crate::heap::DescriptorHeap::get_cpu_handle(&srv_heap, SPOT_SHADOW_ATLAS_SLOT as u32, cbv_srv_uav_size);
+        let atlas_srv = crate::heap::DescriptorHeap::get_cpu_handle(
+            &srv_heap,
+            SPOT_SHADOW_ATLAS_SLOT as u32,
+            cbv_srv_uav_size,
+        );
         atlas.create_shadow_srv(atlas_srv)?;
         self.spot_shadow_atlas = Some(atlas);
         self.spot_shadow_dsv = atlas_dsv;
 
         // ДОБАВЛЕНО (тени point-фонарей): второй атлас — cube-грани.
-        let point_atlas = crate::render::RenderTexture::create_shadow_map(POINT_SHADOW_ATLAS_RESOLUTION)?;
-        let point_dsv = crate::heap::DescriptorHeap::get_cpu_handle(&dsv_heap, POINT_SHADOW_ATLAS_SLOT as u32, dsv_size);
+        let point_atlas =
+            crate::render::RenderTexture::create_shadow_map(POINT_SHADOW_ATLAS_RESOLUTION)?;
+        let point_dsv = crate::heap::DescriptorHeap::get_cpu_handle(
+            &dsv_heap,
+            POINT_SHADOW_ATLAS_SLOT as u32,
+            dsv_size,
+        );
         point_atlas.create_dsv(point_dsv)?;
-        let point_srv = crate::heap::DescriptorHeap::get_cpu_handle(&srv_heap, POINT_SHADOW_ATLAS_SLOT as u32, cbv_srv_uav_size);
+        let point_srv = crate::heap::DescriptorHeap::get_cpu_handle(
+            &srv_heap,
+            POINT_SHADOW_ATLAS_SLOT as u32,
+            cbv_srv_uav_size,
+        );
         point_atlas.create_shadow_srv(point_srv)?;
         self.point_shadow_atlas = Some(point_atlas);
         self.point_shadow_dsv = point_dsv;
@@ -118,7 +142,11 @@ impl AlkashEngine {
 
         self.shadow_vs = Some(ShaderBlob::compile(vs_source, "vs_5_0", "main")?);
         // ДОБАВЛЕНО (тени листвы): PS альфа-выреза — только для мешей с alpha_cutoff.
-        self.shadow_ps = Some(ShaderBlob::compile(include_str!("shaders/shadow_ps.hlsl"), "ps_5_0", "main")?);
+        self.shadow_ps = Some(ShaderBlob::compile(
+            include_str!("shaders/shadow_ps.hlsl"),
+            "ps_5_0",
+            "main",
+        )?);
         println!("[ENGINE] ✓ Shadow shaders compiled (depth-only + альфа-вырез)");
         Ok(())
     }
@@ -160,7 +188,11 @@ impl AlkashEngine {
             D3D12_ROOT_PARAMETER {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
                 Anonymous: D3D12_ROOT_PARAMETER_0 {
-                    Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: 1, RegisterSpace: 0, Num32BitValues: 1 },
+                    Constants: D3D12_ROOT_CONSTANTS {
+                        ShaderRegister: 1,
+                        RegisterSpace: 0,
+                        Num32BitValues: 1,
+                    },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
             },
@@ -207,7 +239,10 @@ impl AlkashEngine {
                         err.GetBufferPointer() as *const u8,
                         err.GetBufferSize(),
                     );
-                    eprintln!("Shadow root signature error: {}", String::from_utf8_lossy(err_data));
+                    eprintln!(
+                        "Shadow root signature error: {}",
+                        String::from_utf8_lossy(err_data)
+                    );
                 }
                 return Err(Error::from_hresult(HRESULT::from(hr)));
             }
@@ -264,17 +299,26 @@ impl AlkashEngine {
     pub(super) fn create_shadow_pipeline_state(&mut self) -> Result<()> {
         // ДОБАВЛЕНО (тени листвы): варианты с PS альфа-выреза. Не фатально —
         // без них листва просто отбрасывает тень целыми квадами, как раньше.
-        match (self.build_shadow_pso(5000, 2.0, true), self.build_shadow_pso(64, 1.5, true)) {
+        match (
+            self.build_shadow_pso(5000, 2.0, true),
+            self.build_shadow_pso(64, 1.5, true),
+        ) {
             (Ok(sun), Ok(spot)) => {
                 self.shadow_cutout_pipeline_state = Some(sun);
                 self.spot_shadow_cutout_pipeline_state = Some(spot);
             }
-            (a, b) => eprintln!("[ENGINE] WARNING: PSO теней с альфа-вырезом не создан: {:?} {:?}", a.err(), b.err()),
+            (a, b) => eprintln!(
+                "[ENGINE] WARNING: PSO теней с альфа-вырезом не создан: {:?} {:?}",
+                a.err(),
+                b.err()
+            ),
         }
         match self.build_shadow_pso(5000, 2.0, false) {
             Ok(pso) => {
                 self.shadow_pipeline_state = Some(pso);
-                println!("[ENGINE] ✓ Shadow pipeline state created (depth-only, DSVFormat=D32_FLOAT)");
+                println!(
+                    "[ENGINE] ✓ Shadow pipeline state created (depth-only, DSVFormat=D32_FLOAT)"
+                );
             }
             Err(e) => {
                 eprintln!("[ENGINE] ✗ Failed to create shadow PSO: {:?}", e);
@@ -294,15 +338,26 @@ impl AlkashEngine {
             }
             Err(e) => {
                 // Не фатально: без этого PSO фонари просто не отбрасывают тени.
-                eprintln!("[ENGINE] WARNING: spot shadow PSO не создан, тени фонарей выключены: {:?}", e);
+                eprintln!(
+                    "[ENGINE] WARNING: spot shadow PSO не создан, тени фонарей выключены: {:?}",
+                    e
+                );
             }
         }
         Ok(())
     }
 
-    fn build_shadow_pso(&self, depth_bias: i32, slope_scaled_depth_bias: f32, cutout: bool) -> Result<ID3D12PipelineState> {
+    fn build_shadow_pso(
+        &self,
+        depth_bias: i32,
+        slope_scaled_depth_bias: f32,
+        cutout: bool,
+    ) -> Result<ID3D12PipelineState> {
         use windows::Win32::Foundation::{FALSE, TRUE};
-        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT,
+            DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+        };
 
         let vs = self.shadow_vs.as_ref().unwrap();
         let root_sig = self.shadow_root_signature.as_ref().unwrap();
@@ -411,7 +466,10 @@ impl AlkashEngine {
                 BytecodeLength: vs.size(),
             },
             PS: match (cutout, self.shadow_ps.as_ref()) {
-                (true, Some(ps)) => D3D12_SHADER_BYTECODE { pShaderBytecode: ps.as_ptr(), BytecodeLength: ps.size() },
+                (true, Some(ps)) => D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: ps.as_ptr(),
+                    BytecodeLength: ps.size(),
+                },
                 _ => D3D12_SHADER_BYTECODE::default(),
             },
             DS: D3D12_SHADER_BYTECODE::default(),
@@ -426,9 +484,21 @@ impl AlkashEngine {
             IBStripCutValue: D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
             PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
             NumRenderTargets: 0,
-            RTVFormats: [DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN],
+            RTVFormats: [
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+            ],
             DSVFormat: DXGI_FORMAT_D32_FLOAT,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             NodeMask: 0,
             CachedPSO: D3D12_CACHED_PIPELINE_STATE::default(),
             Flags: D3D12_PIPELINE_STATE_FLAG_NONE,
@@ -511,7 +581,12 @@ impl AlkashEngine {
     /// вместо фиксированных 0.0/1.0 — остальная логика (радиус, snap,
     /// ортопроекция) идентична однокаскадной версии и переиспользуется
     /// БЕЗ ИЗМЕНЕНИЙ для каждого каскада.
-    pub(super) fn compute_cascade_view_proj(&self, light_dir: Vec3, near_dist: f32, far_dist: f32) -> Mat4 {
+    pub(super) fn compute_cascade_view_proj(
+        &self,
+        light_dir: Vec3,
+        near_dist: f32,
+        far_dist: f32,
+    ) -> Mat4 {
         let cam = &self.camera;
         let proj = cam.projection_matrix();
         let inv_view_proj = (proj * cam.view_matrix()).inverse();
@@ -527,16 +602,24 @@ impl AlkashEngine {
             let view_z = -dist;
             let clip_z = proj.z_axis.z * view_z + proj.w_axis.z;
             let clip_w = proj.z_axis.w * view_z + proj.w_axis.w;
-            if clip_w.abs() > 1e-6 { clip_z / clip_w } else { 0.0 }
+            if clip_w.abs() > 1e-6 {
+                clip_z / clip_w
+            } else {
+                0.0
+            }
         };
         let ndc_z_near = ndc_z_for_view_dist(near_dist);
         let ndc_z_far = ndc_z_for_view_dist(far_dist);
 
         let ndc_corners: [Vec3; 8] = [
-            Vec3::new(-1.0, -1.0, ndc_z_near), Vec3::new(1.0, -1.0, ndc_z_near),
-            Vec3::new(-1.0, 1.0, ndc_z_near), Vec3::new(1.0, 1.0, ndc_z_near),
-            Vec3::new(-1.0, -1.0, ndc_z_far), Vec3::new(1.0, -1.0, ndc_z_far),
-            Vec3::new(-1.0, 1.0, ndc_z_far), Vec3::new(1.0, 1.0, ndc_z_far),
+            Vec3::new(-1.0, -1.0, ndc_z_near),
+            Vec3::new(1.0, -1.0, ndc_z_near),
+            Vec3::new(-1.0, 1.0, ndc_z_near),
+            Vec3::new(1.0, 1.0, ndc_z_near),
+            Vec3::new(-1.0, -1.0, ndc_z_far),
+            Vec3::new(1.0, -1.0, ndc_z_far),
+            Vec3::new(-1.0, 1.0, ndc_z_far),
+            Vec3::new(1.0, 1.0, ndc_z_far),
         ];
         let mut world_corners = [Vec3::ZERO; 8];
         let mut center = Vec3::ZERO;
@@ -555,7 +638,11 @@ impl AlkashEngine {
         }
         radius = radius.max(1.0);
 
-        let light_dir = if light_dir.length_squared() > 1e-6 { light_dir.normalize() } else { Vec3::new(0.0, -1.0, 0.0) };
+        let light_dir = if light_dir.length_squared() > 1e-6 {
+            light_dir.normalize()
+        } else {
+            Vec3::new(0.0, -1.0, 0.0)
+        };
         let light_eye = center - light_dir * cam.far.max(50.0);
         let up = if light_dir.x.abs() < 0.001 && light_dir.z.abs() < 0.001 {
             Vec3::Z
@@ -572,9 +659,12 @@ impl AlkashEngine {
         let z_padding = radius * 0.5 + 10.0;
 
         crate::math::orthographic(
-            snapped_x - radius, snapped_x + radius,
-            snapped_y - radius, snapped_y + radius,
-            center_light.z - radius - z_padding, center_light.z + radius + z_padding,
+            snapped_x - radius,
+            snapped_x + radius,
+            snapped_y - radius,
+            snapped_y + radius,
+            center_light.z - radius - z_padding,
+            center_light.z + radius + z_padding,
         ) * light_view
     }
 
@@ -596,7 +686,10 @@ impl AlkashEngine {
     /// где их видно крупно.
     pub(super) fn select_spot_shadow_lights(&self) -> Vec<(usize, Mat4)> {
         let lights = self.get_gpu_lights();
-        if lights.is_empty() || self.spot_shadow_atlas.is_none() || self.spot_shadow_pipeline_state.is_none() {
+        if lights.is_empty()
+            || self.spot_shadow_atlas.is_none()
+            || self.spot_shadow_pipeline_state.is_none()
+        {
             return Vec::new();
         }
         let cam_frustum = crate::math::Frustum::from_view_proj(
@@ -622,7 +715,11 @@ impl AlkashEngine {
             }
         }
         candidates.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        candidates.into_iter().take(super::MAX_SPOT_SHADOWS).map(|(_, i, vp)| (i, vp)).collect()
+        candidates
+            .into_iter()
+            .take(super::MAX_SPOT_SHADOWS)
+            .map(|(_, i, vp)| (i, vp))
+            .collect()
     }
 
     /// ДОБАВЛЕНО (тени point-фонарей): до MAX_POINT_SHADOWS point-фонарей,
@@ -630,7 +727,10 @@ impl AlkashEngine {
     /// с матрицами 6 граней куба каждого.
     pub(super) fn select_point_shadow_lights(&self) -> Vec<(usize, [Mat4; 6])> {
         let lights = self.get_gpu_lights();
-        if lights.is_empty() || self.point_shadow_atlas.is_none() || self.spot_shadow_pipeline_state.is_none() {
+        if lights.is_empty()
+            || self.point_shadow_atlas.is_none()
+            || self.spot_shadow_pipeline_state.is_none()
+        {
             return Vec::new();
         }
         let cam_frustum = crate::math::Frustum::from_view_proj(
@@ -644,7 +744,11 @@ impl AlkashEngine {
             let range = l.direction[3];
             // -0.5 < params.w < 0: источник без теневой карты (шейдер тоже
             // не читает атлас при этом значении).
-            if !is_point || l.color[3] <= 0.0 || (-0.5..0.0).contains(&l.params[3]) || range <= SPOT_SHADOW_NEAR * 2.0 {
+            if !is_point
+                || l.color[3] <= 0.0
+                || (-0.5..0.0).contains(&l.params[3])
+                || range <= SPOT_SHADOW_NEAR * 2.0
+            {
                 continue;
             }
             let pos = Vec3::new(l.position[0], l.position[1], l.position[2]);
@@ -658,11 +762,23 @@ impl AlkashEngine {
             // тоже отбрасывает тень. Без размера — прежние 0.2 м (у
             // городских фонарей ближе стоит их собственный плафон).
             // размер тела точечного света — минус в params.z (углы прожекторов там >= 0)
-            let near = if l.params[2] < 0.0 { (-l.params[2] * 1.5).clamp(0.01, SPOT_SHADOW_NEAR) } else { SPOT_SHADOW_NEAR };
-            candidates.push((score, i, Self::compute_point_shadow_view_projs(pos, range, near)));
+            let near = if l.params[2] < 0.0 {
+                (-l.params[2] * 1.5).clamp(0.01, SPOT_SHADOW_NEAR)
+            } else {
+                SPOT_SHADOW_NEAR
+            };
+            candidates.push((
+                score,
+                i,
+                Self::compute_point_shadow_view_projs(pos, range, near),
+            ));
         }
         candidates.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        candidates.into_iter().take(MAX_POINT_SHADOWS).map(|(_, i, vps)| (i, vps)).collect()
+        candidates
+            .into_iter()
+            .take(MAX_POINT_SHADOWS)
+            .map(|(_, i, vps)| (i, vps))
+            .collect()
     }
 
     /// ДОБАВЛЕНО (тени point-фонарей): 6 перспективных матриц граней куба,
@@ -670,7 +786,11 @@ impl AlkashEngine {
     /// SamplePointShadow (HLSL). Угол чуть больше 90° — см.
     /// point_shadow_face_tan_half_fov.
     /// ИЗМЕНЕНО: `near` — своя у каждого фонаря (см. select_point_shadow_lights).
-    pub(super) fn compute_point_shadow_view_projs(position: Vec3, range: f32, near: f32) -> [Mat4; 6] {
+    pub(super) fn compute_point_shadow_view_projs(
+        position: Vec3,
+        range: f32,
+        near: f32,
+    ) -> [Mat4; 6] {
         let fov = 2.0 * super::point_shadow_face_tan_half_fov().atan();
         let proj = crate::math::perspective(fov, 1.0, near, range);
         let faces: [(Vec3, Vec3); 6] = [
@@ -688,8 +808,17 @@ impl AlkashEngine {
         out
     }
 
-    pub(super) fn compute_spot_shadow_view_proj(position: Vec3, direction: Vec3, outer_angle: f32, range: f32) -> Option<Mat4> {
-        let dir = if direction.length_squared() > 1e-8 { direction.normalize() } else { return None };
+    pub(super) fn compute_spot_shadow_view_proj(
+        position: Vec3,
+        direction: Vec3,
+        outer_angle: f32,
+        range: f32,
+    ) -> Option<Mat4> {
+        let dir = if direction.length_squared() > 1e-8 {
+            direction.normalize()
+        } else {
+            return None;
+        };
         let fov = (outer_angle * 2.0 + 0.1).max(0.2);
         if fov > 150f32.to_radians() || range <= SPOT_SHADOW_NEAR * 2.0 {
             return None;

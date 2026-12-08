@@ -28,8 +28,13 @@ thread_local! {
 fn request() -> Option<(String, u64)> {
     static REQ: std::sync::OnceLock<Option<(String, u64)>> = std::sync::OnceLock::new();
     REQ.get_or_init(|| {
-        let path = std::env::var("ALKASH3D_SHOT").ok().filter(|p| !p.is_empty())?;
-        let frame = std::env::var("ALKASH3D_SHOT_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+        let path = std::env::var("ALKASH3D_SHOT")
+            .ok()
+            .filter(|p| !p.is_empty())?;
+        let frame = std::env::var("ALKASH3D_SHOT_FRAME")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(120);
         Some((path, frame))
     })
     .clone()
@@ -48,12 +53,26 @@ pub(super) unsafe fn record(cmd: &ID3D12GraphicsCommandList, back_buffer: &ID3D1
         return;
     }
     unsafe {
-        let Ok(device) = crate::get_device() else { return };
+        let Ok(device) = crate::get_device() else {
+            return;
+        };
         let desc = back_buffer.GetDesc();
         let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
         let mut total = 0u64;
-        device.GetCopyableFootprints(&desc, 0, 1, 0, Some(&mut footprint), None, None, Some(&mut total));
-        let props = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+        device.GetCopyableFootprints(
+            &desc,
+            0,
+            1,
+            0,
+            Some(&mut footprint),
+            None,
+            None,
+            Some(&mut total),
+        );
+        let props = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_READBACK,
+            ..Default::default()
+        };
         let buf_desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
             Width: total,
@@ -61,12 +80,22 @@ pub(super) unsafe fn record(cmd: &ID3D12GraphicsCommandList, back_buffer: &ID3D1
             DepthOrArraySize: 1,
             MipLevels: 1,
             Format: DXGI_FORMAT_UNKNOWN,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
             ..Default::default()
         };
         let mut readback: Option<ID3D12Resource> = None;
-        if let Err(e) = device.CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &buf_desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut readback) {
+        if let Err(e) = device.CreateCommittedResource(
+            &props,
+            D3D12_HEAP_FLAG_NONE,
+            &buf_desc,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            None,
+            &mut readback,
+        ) {
             eprintln!("[ENGINE] снимок: буфер не создан: {:?}", e);
             return;
         }
@@ -87,33 +116,51 @@ pub(super) unsafe fn record(cmd: &ID3D12GraphicsCommandList, back_buffer: &ID3D1
             let mut t = std::mem::ManuallyDrop::into_inner(b.Anonymous.Transition);
             std::mem::ManuallyDrop::drop(&mut t.pResource);
         };
-        let to = barrier(D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        let to = barrier(
+            D3D12_RESOURCE_STATE_PRESENT,
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+        );
         cmd.ResourceBarrier(std::slice::from_ref(&to));
         drop_barrier(to);
         let dst = D3D12_TEXTURE_COPY_LOCATION {
             pResource: std::mem::ManuallyDrop::new(Some(readback.clone())),
             Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: footprint,
+            },
         };
         let src = D3D12_TEXTURE_COPY_LOCATION {
             pResource: std::mem::ManuallyDrop::new(Some(back_buffer.clone())),
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                SubresourceIndex: 0,
+            },
         };
         cmd.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
         let (mut dst, mut src) = (dst, src);
         std::mem::ManuallyDrop::drop(&mut dst.pResource);
         std::mem::ManuallyDrop::drop(&mut src.pResource);
-        let back = barrier(D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
+        let back = barrier(
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+            D3D12_RESOURCE_STATE_PRESENT,
+        );
         cmd.ResourceBarrier(std::slice::from_ref(&back));
         drop_barrier(back);
-        PENDING.with(|p| *p.borrow_mut() = Some(Pending { readback, footprint, path }));
+        PENDING.with(|p| {
+            *p.borrow_mut() = Some(Pending {
+                readback,
+                footprint,
+                path,
+            })
+        });
     }
 }
 
 /// Если в этом кадре был снимок — дождаться его fence и записать PNG.
 pub(super) fn save(fence: &ID3D12Fence, fence_value: u64) {
-    let Some(p) = PENDING.with(|p| p.borrow_mut().take()) else { return };
+    let Some(p) = PENDING.with(|p| p.borrow_mut().take()) else {
+        return;
+    };
     if let Err(e) = super::wait_for_fence(fence, fence_value, std::time::Duration::from_secs(5)) {
         eprintln!("[ENGINE] снимок: {}", e);
         return;
@@ -121,7 +168,10 @@ pub(super) fn save(fence: &ID3D12Fence, fence_value: u64) {
     let f = p.footprint.Footprint;
     let (w, h, pitch) = (f.Width as usize, f.Height as usize, f.RowPitch as usize);
     // back buffer — R8G8B8A8 или B8G8R8A8 (UNORM / SRGB): байты уже в гамме экрана
-    let bgra = matches!(f.Format, DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+    let bgra = matches!(
+        f.Format,
+        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+    );
     let mut rgb = Vec::with_capacity(w * h * 3);
     unsafe {
         let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();

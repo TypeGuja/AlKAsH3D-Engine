@@ -10,14 +10,14 @@
 //! монолита `impl AlkashEngine` на подсистемы). Перенос дословный, тела
 //! методов не менялись.
 
+use super::{align_to_256, AlkashEngine, OCCLUDER_DEPTH_RESOLUTION};
+use crate::math::Mat4;
+use crate::shader::ShaderBlob;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D::D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32_UINT, DXGI_FORMAT_UNKNOWN};
-use crate::shader::ShaderBlob;
-use crate::math::Mat4;
-use super::{AlkashEngine, OCCLUDER_DEPTH_RESOLUTION, align_to_256};
 
 /// Минимальный (persistent) depth-таргет на ВТОРОЙ карте — в отличие от
 /// `crate::render::RenderTexture`, которая жёстко использует
@@ -37,7 +37,9 @@ impl SecondaryDepthTarget {
     /// созданный через `device`, переданный явно (а не всегда
     /// `crate::get_device()`), чтобы работать со ВТОРЫМ устройством.
     fn create(device: &ID3D12Device, resolution: u32) -> Result<Self> {
-        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_D32_FLOAT, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32_TYPELESS, DXGI_SAMPLE_DESC,
+        };
         let heap_properties = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_DEFAULT,
             CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
@@ -53,13 +55,21 @@ impl SecondaryDepthTarget {
             DepthOrArraySize: 1,
             MipLevels: 1,
             Format: DXGI_FORMAT_R32_TYPELESS,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
             Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
         };
         let clear_value = D3D12_CLEAR_VALUE {
             Format: DXGI_FORMAT_D32_FLOAT,
-            Anonymous: D3D12_CLEAR_VALUE_0 { DepthStencil: D3D12_DEPTH_STENCIL_VALUE { Depth: 1.0, Stencil: 0 } },
+            Anonymous: D3D12_CLEAR_VALUE_0 {
+                DepthStencil: D3D12_DEPTH_STENCIL_VALUE {
+                    Depth: 1.0,
+                    Stencil: 0,
+                },
+            },
         };
         unsafe {
             let mut resource: Option<ID3D12Resource> = None;
@@ -72,10 +82,16 @@ impl SecondaryDepthTarget {
                 &mut resource,
             )?;
             let resource = resource.ok_or_else(|| {
-                eprintln!("[ENGINE] ERROR: occluder depth target (secondary GPU) resource is None!");
+                eprintln!(
+                    "[ENGINE] ERROR: occluder depth target (secondary GPU) resource is None!"
+                );
                 Error::from_hresult(HRESULT(1))
             })?;
-            Ok(Self { resource, width: resolution, height: resolution })
+            Ok(Self {
+                resource,
+                width: resolution,
+                height: resolution,
+            })
         }
     }
 
@@ -109,7 +125,10 @@ impl SecondaryBuffer {
     fn create_upload(device: &ID3D12Device, size_bytes: u64) -> Result<Self> {
         use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
         let size = size_bytes.max(4);
-        let heap_properties = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() };
+        let heap_properties = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_UPLOAD,
+            ..Default::default()
+        };
         let resource_desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
             Alignment: 0,
@@ -118,7 +137,10 @@ impl SecondaryBuffer {
             DepthOrArraySize: 1,
             MipLevels: 1,
             Format: DXGI_FORMAT_UNKNOWN,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
             Flags: D3D12_RESOURCE_FLAG_NONE,
         };
@@ -140,7 +162,10 @@ impl SecondaryBuffer {
     fn create_readback(device: &ID3D12Device, size_bytes: u64) -> Result<Self> {
         use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
         let size = size_bytes.max(4);
-        let heap_properties = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+        let heap_properties = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_READBACK,
+            ..Default::default()
+        };
         let resource_desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
             Alignment: 0,
@@ -149,7 +174,10 @@ impl SecondaryBuffer {
             DepthOrArraySize: 1,
             MipLevels: 1,
             Format: DXGI_FORMAT_UNKNOWN,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
             Flags: D3D12_RESOURCE_FLAG_NONE,
         };
@@ -199,7 +227,9 @@ impl AlkashEngine {
         }
         let vs_source = include_str!("shaders/occluder_vs.hlsl");
         self.occluder_vs = Some(ShaderBlob::compile(vs_source, "vs_5_0", "main")?);
-        println!("[ENGINE] ✓ Occluder shaders compiled (вторая карта, depth-only, instanced boxes)");
+        println!(
+            "[ENGINE] ✓ Occluder shaders compiled (вторая карта, depth-only, instanced boxes)"
+        );
         Ok(())
     }
 
@@ -208,17 +238,20 @@ impl AlkashEngine {
     /// но `CreateRootSignature` вызывается через `crate::get_secondary_device()`,
     /// т.к. root signature — объект, привязанный к конкретному device.
     pub(super) fn create_occluder_root_signature(&mut self) -> Result<()> {
-        let Some(device) = crate::get_secondary_device() else { return Ok(()); };
+        let Some(device) = crate::get_secondary_device() else {
+            return Ok(());
+        };
 
-        let root_params = [
-            D3D12_ROOT_PARAMETER {
-                ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
-                Anonymous: D3D12_ROOT_PARAMETER_0 {
-                    Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: 0, RegisterSpace: 0 },
+        let root_params = [D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Descriptor: D3D12_ROOT_DESCRIPTOR {
+                    ShaderRegister: 0,
+                    RegisterSpace: 0,
                 },
-                ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
             },
-        ];
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
+        }];
         let root_signature_desc = D3D12_ROOT_SIGNATURE_DESC {
             NumParameters: root_params.len() as u32,
             pParameters: root_params.as_ptr(),
@@ -238,14 +271,23 @@ impl AlkashEngine {
             );
             if hr.is_err() {
                 if let Some(err) = error_blob {
-                    let err_data = std::slice::from_raw_parts(err.GetBufferPointer() as *const u8, err.GetBufferSize());
-                    eprintln!("Occluder root signature error: {}", String::from_utf8_lossy(err_data));
+                    let err_data = std::slice::from_raw_parts(
+                        err.GetBufferPointer() as *const u8,
+                        err.GetBufferSize(),
+                    );
+                    eprintln!(
+                        "Occluder root signature error: {}",
+                        String::from_utf8_lossy(err_data)
+                    );
                 }
                 eprintln!("[ENGINE] WARNING: не удалось создать occluder root signature — occlusion culling на второй карте будет неактивен");
                 return Ok(());
             }
             let blob = signature_serialized.unwrap();
-            let blob_data = std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize());
+            let blob_data = std::slice::from_raw_parts(
+                blob.GetBufferPointer() as *const u8,
+                blob.GetBufferSize(),
+            );
             match device.CreateRootSignature(0, blob_data) {
                 Ok(root_sig) => {
                     self.occluder_root_signature = Some(root_sig);
@@ -263,7 +305,9 @@ impl AlkashEngine {
     /// два input-слота (per-vertex unit cube corner + per-instance AABB
     /// min/max), см. `compile_occluder_shaders` про семантику полей.
     pub(super) fn create_occluder_pipeline_state(&mut self) -> Result<()> {
-        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_D32_FLOAT, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT, DXGI_SAMPLE_DESC,
+        };
         let (Some(device), Some(vs), Some(root_sig)) = (
             crate::get_secondary_device(),
             self.occluder_vs.as_ref(),
@@ -358,7 +402,10 @@ impl AlkashEngine {
 
         let mut pso_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
             pRootSignature: std::mem::ManuallyDrop::new(Some(root_sig.clone())),
-            VS: D3D12_SHADER_BYTECODE { pShaderBytecode: vs.as_ptr(), BytecodeLength: vs.size() },
+            VS: D3D12_SHADER_BYTECODE {
+                pShaderBytecode: vs.as_ptr(),
+                BytecodeLength: vs.size(),
+            },
             PS: D3D12_SHADER_BYTECODE::default(),
             DS: D3D12_SHADER_BYTECODE::default(),
             HS: D3D12_SHADER_BYTECODE::default(),
@@ -374,7 +421,10 @@ impl AlkashEngine {
             NumRenderTargets: 0,
             RTVFormats: [DXGI_FORMAT_UNKNOWN; 8],
             DSVFormat: DXGI_FORMAT_D32_FLOAT,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             NodeMask: 0,
             CachedPSO: D3D12_CACHED_PIPELINE_STATE::default(),
             Flags: D3D12_PIPELINE_STATE_FLAG_NONE,
@@ -382,7 +432,9 @@ impl AlkashEngine {
         };
 
         let result = unsafe { device.CreateGraphicsPipelineState(&pso_desc) };
-        unsafe { std::mem::ManuallyDrop::drop(&mut pso_desc.pRootSignature); }
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut pso_desc.pRootSignature);
+        }
 
         match result {
             Ok(pso) => {
@@ -400,7 +452,9 @@ impl AlkashEngine {
     /// command allocator/list + fence occluder-прохода — всё на ВТОРОЙ
     /// карте. Вызывается один раз в init(), симметрично `create_shadow_resources`.
     pub(super) fn create_occluder_resources(&mut self) -> Result<()> {
-        let Some(device) = crate::get_secondary_device() else { return Ok(()); };
+        let Some(device) = crate::get_secondary_device() else {
+            return Ok(());
+        };
 
         let depth_target = match SecondaryDepthTarget::create(&device, OCCLUDER_DEPTH_RESOLUTION) {
             Ok(t) => t,
@@ -417,7 +471,8 @@ impl AlkashEngine {
                 return Ok(());
             }
         };
-        let dsv_size = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV) };
+        let dsv_size =
+            unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV) };
         let dsv_handle = crate::heap::DescriptorHeap::get_cpu_handle(&dsv_heap, 0, dsv_size);
         depth_target.create_dsv(&device, dsv_handle);
 
@@ -436,21 +491,36 @@ impl AlkashEngine {
             1,5,6, 1,6,2,
         ];
         let vertex_bytes: &[u8] = unsafe {
-            std::slice::from_raw_parts(cube_vertices.as_ptr() as *const u8, std::mem::size_of_val(&cube_vertices))
+            std::slice::from_raw_parts(
+                cube_vertices.as_ptr() as *const u8,
+                std::mem::size_of_val(&cube_vertices),
+            )
         };
         let index_bytes: Vec<u8> = cube_indices.iter().flat_map(|v| v.to_le_bytes()).collect();
 
         let cube_vb = match SecondaryBuffer::create_upload(&device, vertex_bytes.len() as u64) {
-            Ok(b) => { let _ = b.update(vertex_bytes); b }
+            Ok(b) => {
+                let _ = b.update(vertex_bytes);
+                b
+            }
             Err(e) => {
-                eprintln!("[ENGINE] WARNING: не удалось создать occluder cube vertex buffer: {:?}", e);
+                eprintln!(
+                    "[ENGINE] WARNING: не удалось создать occluder cube vertex buffer: {:?}",
+                    e
+                );
                 return Ok(());
             }
         };
         let cube_ib = match SecondaryBuffer::create_upload(&device, index_bytes.len() as u64) {
-            Ok(b) => { let _ = b.update(&index_bytes); b }
+            Ok(b) => {
+                let _ = b.update(&index_bytes);
+                b
+            }
             Err(e) => {
-                eprintln!("[ENGINE] WARNING: не удалось создать occluder cube index buffer: {:?}", e);
+                eprintln!(
+                    "[ENGINE] WARNING: не удалось создать occluder cube index buffer: {:?}",
+                    e
+                );
                 return Ok(());
             }
         };
@@ -458,19 +528,26 @@ impl AlkashEngine {
         let viewproj_cb = match SecondaryBuffer::create_upload(&device, 256) {
             Ok(b) => b,
             Err(e) => {
-                eprintln!("[ENGINE] WARNING: не удалось создать occluder view-proj CBV: {:?}", e);
+                eprintln!(
+                    "[ENGINE] WARNING: не удалось создать occluder view-proj CBV: {:?}",
+                    e
+                );
                 return Ok(());
             }
         };
 
-        let command_allocator: ID3D12CommandAllocator = match unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) } {
+        let command_allocator: ID3D12CommandAllocator = match unsafe {
+            device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+        } {
             Ok(a) => a,
             Err(e) => {
                 eprintln!("[ENGINE] WARNING: не удалось создать occluder command allocator (вторая карта): {:?}", e);
                 return Ok(());
             }
         };
-        let command_list: ID3D12GraphicsCommandList = match unsafe { device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &command_allocator, None) } {
+        let command_list: ID3D12GraphicsCommandList = match unsafe {
+            device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &command_allocator, None)
+        } {
             Ok(l) => l,
             Err(e) => {
                 eprintln!("[ENGINE] WARNING: не удалось создать occluder command list (вторая карта): {:?}", e);
@@ -478,14 +555,20 @@ impl AlkashEngine {
             }
         };
         if let Err(e) = unsafe { command_list.Close() } {
-            eprintln!("[ENGINE] WARNING: не удалось закрыть occluder command list после создания: {:?}", e);
+            eprintln!(
+                "[ENGINE] WARNING: не удалось закрыть occluder command list после создания: {:?}",
+                e
+            );
             return Ok(());
         }
 
         let fence: ID3D12Fence = match unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) } {
             Ok(f) => f,
             Err(e) => {
-                eprintln!("[ENGINE] WARNING: не удалось создать occluder fence (вторая карта): {:?}", e);
+                eprintln!(
+                    "[ENGINE] WARNING: не удалось создать occluder fence (вторая карта): {:?}",
+                    e
+                );
                 return Ok(());
             }
         };
@@ -495,7 +578,10 @@ impl AlkashEngine {
         let readback_buffer = match SecondaryBuffer::create_readback(&device, readback_size) {
             Ok(b) => b,
             Err(e) => {
-                eprintln!("[ENGINE] WARNING: не удалось создать occluder readback buffer: {:?}", e);
+                eprintln!(
+                    "[ENGINE] WARNING: не удалось создать occluder readback buffer: {:?}",
+                    e
+                );
                 return Ok(());
             }
         };
@@ -523,7 +609,9 @@ impl AlkashEngine {
     /// что `ensure_light_buffer_capacity` (см. подробности там), только
     /// на secondary device и с размером слота = 2 x float3 (min+max).
     fn ensure_occluder_instance_buffer_capacity(&mut self, needed: usize) -> Result<()> {
-        let Some(device) = crate::get_secondary_device() else { return Ok(()); };
+        let Some(device) = crate::get_secondary_device() else {
+            return Ok(());
+        };
         if self.occluder_instance_buffer.is_some() && needed <= self.occluder_instance_capacity {
             return Ok(());
         }
@@ -565,8 +653,12 @@ impl AlkashEngine {
         if instance_count == 0 {
             return;
         }
-        if crate::get_secondary_device().is_none() { return; }
-        let Some(queue) = crate::get_secondary_command_queue() else { return };
+        if crate::get_secondary_device().is_none() {
+            return;
+        }
+        let Some(queue) = crate::get_secondary_command_queue() else {
+            return;
+        };
         let (
             Some(pso),
             Some(root_sig),
@@ -582,12 +674,20 @@ impl AlkashEngine {
         ) = (
             self.occluder_pipeline_state.clone(),
             self.occluder_root_signature.clone(),
-            self.occluder_depth_target.as_ref().map(|t| t.resource.clone()),
-            self.occluder_cube_vertex_buffer.as_ref().map(|b| b.resource.clone()),
+            self.occluder_depth_target
+                .as_ref()
+                .map(|t| t.resource.clone()),
+            self.occluder_cube_vertex_buffer
+                .as_ref()
+                .map(|b| b.resource.clone()),
             self.occluder_cube_vertex_buffer.as_ref().map(|b| b.size),
-            self.occluder_cube_index_buffer.as_ref().map(|b| b.resource.clone()),
+            self.occluder_cube_index_buffer
+                .as_ref()
+                .map(|b| b.resource.clone()),
             self.occluder_cube_index_buffer.as_ref().map(|b| b.size),
-            self.occluder_viewproj_buffer.as_ref().map(|b| b.resource.clone()),
+            self.occluder_viewproj_buffer
+                .as_ref()
+                .map(|b| b.resource.clone()),
             self.occluder_command_allocator.clone(),
             self.occluder_command_list.clone(),
             self.occluder_fence.clone(),
@@ -597,11 +697,22 @@ impl AlkashEngine {
         };
 
         if let Err(e) = self.ensure_occluder_instance_buffer_capacity(instance_count) {
-            eprintln!("[ENGINE] WARNING: не удалось вырастить occluder instance buffer: {:?}", e);
+            eprintln!(
+                "[ENGINE] WARNING: не удалось вырастить occluder instance buffer: {:?}",
+                e
+            );
             return;
         }
-        let Some(instance_buffer_resource) = self.occluder_instance_buffer.as_ref().map(|b| b.resource.clone()) else { return };
-        let Some(instance_buffer) = self.occluder_instance_buffer.as_ref() else { return };
+        let Some(instance_buffer_resource) = self
+            .occluder_instance_buffer
+            .as_ref()
+            .map(|b| b.resource.clone())
+        else {
+            return;
+        };
+        let Some(instance_buffer) = self.occluder_instance_buffer.as_ref() else {
+            return;
+        };
         let instance_bytes: &[u8] = unsafe {
             std::slice::from_raw_parts(instance_data.as_ptr() as *const u8, instance_data.len() * 4)
         };
@@ -609,27 +720,48 @@ impl AlkashEngine {
             return;
         }
 
-        let Some(viewproj_cb) = self.occluder_viewproj_buffer.as_ref() else { return };
+        let Some(viewproj_cb) = self.occluder_viewproj_buffer.as_ref() else {
+            return;
+        };
         let view_proj = proj * view;
         let vp_bytes: [f32; 16] = view_proj.to_cols_array();
-        let vp_u8: &[u8] = unsafe { std::slice::from_raw_parts(vp_bytes.as_ptr() as *const u8, 64) };
+        let vp_u8: &[u8] =
+            unsafe { std::slice::from_raw_parts(vp_bytes.as_ptr() as *const u8, 64) };
         if viewproj_cb.update(vp_u8).is_err() {
             return;
         }
 
         let occluder_dsv = self.occluder_dsv;
-        let Some(readback_buffer_resource) = self.occluder_readback_buffer.as_ref().map(|b| b.resource.clone()) else { return };
+        let Some(readback_buffer_resource) = self
+            .occluder_readback_buffer
+            .as_ref()
+            .map(|b| b.resource.clone())
+        else {
+            return;
+        };
 
         unsafe {
-            if command_allocator.Reset().is_err() { return; }
-            if command_list.Reset(&command_allocator, None).is_err() { return; }
+            if command_allocator.Reset().is_err() {
+                return;
+            }
+            if command_list.Reset(&command_allocator, None).is_err() {
+                return;
+            }
 
             let viewport = D3D12_VIEWPORT {
-                TopLeftX: 0.0, TopLeftY: 0.0,
-                Width: OCCLUDER_DEPTH_RESOLUTION as f32, Height: OCCLUDER_DEPTH_RESOLUTION as f32,
-                MinDepth: 0.0, MaxDepth: 1.0,
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: OCCLUDER_DEPTH_RESOLUTION as f32,
+                Height: OCCLUDER_DEPTH_RESOLUTION as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
             };
-            let scissor = RECT { left: 0, top: 0, right: OCCLUDER_DEPTH_RESOLUTION as i32, bottom: OCCLUDER_DEPTH_RESOLUTION as i32 };
+            let scissor = RECT {
+                left: 0,
+                top: 0,
+                right: OCCLUDER_DEPTH_RESOLUTION as i32,
+                bottom: OCCLUDER_DEPTH_RESOLUTION as i32,
+            };
             command_list.RSSetViewports(&[viewport]);
             command_list.RSSetScissorRects(&[scissor]);
             command_list.OMSetRenderTargets(0, None, false, Some(&occluder_dsv));
@@ -637,7 +769,8 @@ impl AlkashEngine {
 
             command_list.SetPipelineState(&pso);
             command_list.SetGraphicsRootSignature(&root_sig);
-            command_list.SetGraphicsRootConstantBufferView(0, viewproj_cb_resource.GetGPUVirtualAddress());
+            command_list
+                .SetGraphicsRootConstantBufferView(0, viewproj_cb_resource.GetGPUVirtualAddress());
             command_list.IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
             let cube_vbv = D3D12_VERTEX_BUFFER_VIEW {
@@ -678,7 +811,9 @@ impl AlkashEngine {
             let src_location = D3D12_TEXTURE_COPY_LOCATION {
                 pResource: std::mem::ManuallyDrop::new(Some(depth_target_resource.clone())),
                 Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    SubresourceIndex: 0,
+                },
             };
             let dst_location = D3D12_TEXTURE_COPY_LOCATION {
                 pResource: std::mem::ManuallyDrop::new(Some(readback_buffer_resource.clone())),
@@ -713,12 +848,16 @@ impl AlkashEngine {
             command_list.ResourceBarrier(&[barrier_back.clone()]);
             std::mem::ManuallyDrop::drop(&mut barrier_back.Anonymous.Transition);
 
-            if command_list.Close().is_err() { return; }
+            if command_list.Close().is_err() {
+                return;
+            }
             let cmd_lists: [Option<ID3D12CommandList>; 1] = [Some(command_list.clone().into())];
             queue.ExecuteCommandLists(&cmd_lists);
 
             self.occluder_fence_value += 1;
-            if queue.Signal(&fence, self.occluder_fence_value).is_err() { return; }
+            if queue.Signal(&fence, self.occluder_fence_value).is_err() {
+                return;
+            }
             self.occluder_pass_in_flight = true;
         }
     }
@@ -744,20 +883,30 @@ impl AlkashEngine {
         }
         self.occluder_pass_in_flight = false;
 
-        let Some(readback_buffer) = self.occluder_readback_buffer.as_ref() else { return };
+        let Some(readback_buffer) = self.occluder_readback_buffer.as_ref() else {
+            return;
+        };
         let row_pitch = align_to_256(OCCLUDER_DEPTH_RESOLUTION as u64 * 4) as usize;
         let total_size = row_pitch * OCCLUDER_DEPTH_RESOLUTION as usize;
         unsafe {
             let mut mapped = std::ptr::null_mut();
-            let read_range = D3D12_RANGE { Begin: 0, End: total_size as u64 as usize };
-            if readback_buffer.resource.Map(0, Some(&read_range), Some(&mut mapped)).is_err() {
+            let read_range = D3D12_RANGE {
+                Begin: 0,
+                End: total_size as u64 as usize,
+            };
+            if readback_buffer
+                .resource
+                .Map(0, Some(&read_range), Some(&mut mapped))
+                .is_err()
+            {
                 return;
             }
             if mapped.is_null() {
                 readback_buffer.resource.Unmap(0, None);
                 return;
             }
-            let mut dense = vec![0.0f32; (OCCLUDER_DEPTH_RESOLUTION * OCCLUDER_DEPTH_RESOLUTION) as usize];
+            let mut dense =
+                vec![0.0f32; (OCCLUDER_DEPTH_RESOLUTION * OCCLUDER_DEPTH_RESOLUTION) as usize];
             let row_floats = OCCLUDER_DEPTH_RESOLUTION as usize;
             for y in 0..OCCLUDER_DEPTH_RESOLUTION as usize {
                 let row_src = (mapped as *const u8).add(y * row_pitch) as *const f32;

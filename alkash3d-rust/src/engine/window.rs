@@ -7,20 +7,20 @@
 //! монолита `impl AlkashEngine` на подсистемы). Перенос дословный, тела
 //! методов не менялись.
 
+use super::{wait_for_fence, AlkashEngine, NEXT_FENCE_VALUE};
+use crate::render::Renderer;
+use crate::STATE;
 use std::sync::atomic::Ordering;
 use windows::core::*;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN;
+use windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG;
 use windows::Win32::Graphics::Gdi::{
-    UpdateWindow, COLOR_WINDOW, HBRUSH,
-    MonitorFromWindow, GetMonitorInfoW, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromWindow, UpdateWindow, COLOR_WINDOW, HBRUSH, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleA;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use crate::STATE;
-use crate::render::Renderer;
-use super::{AlkashEngine, NEXT_FENCE_VALUE, wait_for_fence};
 
 impl AlkashEngine {
     pub(super) fn create_window(&mut self) -> Result<()> {
@@ -97,7 +97,69 @@ impl AlkashEngine {
         }
     }
 
-    extern "system" fn wndproc_static(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    /// Captures the desktop cursor for FPS-style camera look and returns its
+    /// relative movement since the previous frame in normalized screen units.
+    /// The cursor is confined to the game client area and re-centered while
+    /// captured, so it cannot run into a monitor edge (including multi-monitor
+    /// desktops). It automatically releases itself when this window loses
+    /// focus. Passing `false` always restores normal Windows cursor use.
+    pub fn mouse_look_delta(&mut self, active: bool) -> [f32; 2] {
+        unsafe {
+            let Some(hwnd) = self.hwnd else {
+                return [0.0, 0.0];
+            };
+            let active = active && GetForegroundWindow() == hwnd;
+            if !active {
+                if self.mouse_look_captured {
+                    let _ = ClipCursor(None);
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                    let _ = ShowCursor(true);
+                    self.mouse_look_captured = false;
+                }
+                return [0.0, 0.0];
+            }
+
+            // Window rectangle is already in screen coordinates.  Using it
+            // here also avoids platform-specific client-to-screen helpers.
+            let mut screen_rect = RECT::default();
+            if GetWindowRect(hwnd, &mut screen_rect).is_err() {
+                return [0.0, 0.0];
+            }
+            let center = POINT {
+                x: (screen_rect.left + screen_rect.right) / 2,
+                y: (screen_rect.top + screen_rect.bottom) / 2,
+            };
+
+            if !self.mouse_look_captured {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                let _ = ClipCursor(Some(&screen_rect));
+                let _ = SetCursorPos(center.x, center.y);
+                let _ = ShowCursor(false);
+                self.mouse_look_captured = true;
+                return [0.0, 0.0];
+            }
+
+            let mut cursor = POINT::default();
+            if GetCursorPos(&mut cursor).is_err() {
+                return [0.0, 0.0];
+            }
+            let half_w = ((screen_rect.right - screen_rect.left) / 2).max(1) as f32;
+            let half_h = ((screen_rect.bottom - screen_rect.top) / 2).max(1) as f32;
+            let delta = [
+                (cursor.x - center.x) as f32 / half_w,
+                (cursor.y - center.y) as f32 / half_h,
+            ];
+            let _ = SetCursorPos(center.x, center.y);
+            delta
+        }
+    }
+
+    extern "system" fn wndproc_static(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
         unsafe {
             if msg == WM_NCCREATE {
                 let cs = lparam.0 as *const CREATESTRUCTA;
@@ -224,7 +286,8 @@ impl AlkashEngine {
                 WM_EXITSIZEMOVE => {
                     self.resizing_live = false;
                     if let Some((width, height)) = self.pending_resize.take() {
-                        if width > 0 && height > 0 && (width != self.width || height != self.height) {
+                        if width > 0 && height > 0 && (width != self.width || height != self.height)
+                        {
                             self.width = width;
                             self.height = height;
                             self.camera.set_aspect(width, height);
@@ -348,7 +411,9 @@ impl AlkashEngine {
             let value = NEXT_FENCE_VALUE.fetch_add(1, Ordering::SeqCst);
             unsafe {
                 if queue.Signal(&fence, value).is_ok() {
-                    if let Err(reason) = wait_for_fence(&fence, value, std::time::Duration::from_secs(5)) {
+                    if let Err(reason) =
+                        wait_for_fence(&fence, value, std::time::Duration::from_secs(5))
+                    {
                         eprintln!("[ENGINE] handle_resize: {} — resize прерван", reason);
                         crate::dump_d3d12_debug_messages();
                         return;
@@ -365,7 +430,13 @@ impl AlkashEngine {
             let state = STATE.lock().unwrap();
             if let Some(swap_chain) = &state.swap_chain {
                 let hr = unsafe {
-                    swap_chain.ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, crate::swap_chain::swap_chain_flags())
+                    swap_chain.ResizeBuffers(
+                        0,
+                        width,
+                        height,
+                        DXGI_FORMAT_UNKNOWN,
+                        crate::swap_chain::swap_chain_flags(),
+                    )
                 };
                 match hr {
                     Ok(()) => true,
@@ -387,7 +458,10 @@ impl AlkashEngine {
         match Renderer::new(width, height, rw, rh, 2, self.msaa_samples) {
             Ok(renderer) => {
                 self.renderer = Some(renderer);
-                println!("[ENGINE] ✓ Renderer recreated after resize: {}x{}", width, height);
+                println!(
+                    "[ENGINE] ✓ Renderer recreated after resize: {}x{}",
+                    width, height
+                );
             }
             Err(e) => {
                 eprintln!("[ENGINE] Failed to recreate renderer after resize: {:?}", e);
@@ -432,7 +506,10 @@ impl AlkashEngine {
                 eprintln!("[ENGINE] WARNING: не удалось пересоздать depth SRV после ресайза: {:?} — volumetric-проход может сэмплить устаревший дескриптор", e);
             }
             if let Err(e) = self.create_bloom_resources() {
-                eprintln!("[ENGINE] WARNING: не удалось пересоздать bloom-ресурсы после ресайза: {:?}", e);
+                eprintln!(
+                    "[ENGINE] WARNING: не удалось пересоздать bloom-ресурсы после ресайза: {:?}",
+                    e
+                );
             }
             if let Err(e) = self.create_volumetric_resources() {
                 eprintln!("[ENGINE] WARNING: не удалось пересоздать volumetric-ресурсы после ресайза: {:?}", e);
@@ -444,7 +521,10 @@ impl AlkashEngine {
             // созданные под старый размер renderer'а. Без пересоздания SSAO
             // сэмплировал бы SRV уже уничтоженного depth-таргета.
             if let Err(e) = self.create_ssao_resources() {
-                eprintln!("[ENGINE] WARNING: не удалось пересоздать SSAO-ресурсы после ресайза: {:?}", e);
+                eprintln!(
+                    "[ENGINE] WARNING: не удалось пересоздать SSAO-ресурсы после ресайза: {:?}",
+                    e
+                );
             }
             println!("[ENGINE] ✓ Size-dependent resources recreated after resize (depth SRV + bloom + volumetric + SSAO)");
         }
@@ -457,10 +537,19 @@ impl AlkashEngine {
                 let state = STATE.lock().unwrap();
                 state.cbv_srv_uav_descriptor_size
             };
-            let bloom_final_srv_cpu = crate::heap::DescriptorHeap::get_cpu_handle(&renderer.srv_uav_heap, 1, cbv_srv_uav_size);
+            let bloom_final_srv_cpu = crate::heap::DescriptorHeap::get_cpu_handle(
+                &renderer.srv_uav_heap,
+                1,
+                cbv_srv_uav_size,
+            );
             match bloom_a.create_srv(bloom_final_srv_cpu) {
-                Ok(()) => println!("[ENGINE] ✓ Bloom SRV re-registered in new srv_uav_heap after resize"),
-                Err(e) => eprintln!("[ENGINE] WARNING: failed to re-register bloom SRV after resize: {:?}", e),
+                Ok(()) => {
+                    println!("[ENGINE] ✓ Bloom SRV re-registered in new srv_uav_heap after resize")
+                }
+                Err(e) => eprintln!(
+                    "[ENGINE] WARNING: failed to re-register bloom SRV after resize: {:?}",
+                    e
+                ),
             }
         }
 

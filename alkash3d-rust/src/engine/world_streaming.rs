@@ -26,11 +26,11 @@
 //! (`Arc<Mutex<...>>`, а не локальный `HashMap` внутри одного потока) —
 //! см. подробное обоснование гонки/её цены у `load_chunk_data`.
 
-use std::sync::{Arc, Mutex};
+use super::AlkashEngine;
 use crate::math::Vec3;
 use crate::plugin::GPULight;
 use crate::scheduler::{Task, TaskPriority};
-use super::AlkashEngine;
+use std::sync::{Arc, Mutex};
 
 /// Рантайм-состояние ОДНОГО чанка — какие сущности Scene сейчас
 /// представляют его содержимое (если он загружен). Отдельная от
@@ -155,7 +155,10 @@ pub(super) struct ChunkLoadResult {
     /// `load_object_mesh`: файл не найден/повреждён, главный поток
     /// заменит объект placeholder-кубом, а не уронит весь чанк или тем
     /// более поток пула целиком.
-    parsed_altex: std::collections::HashMap<String, std::result::Result<Arc<crate::altex_format::AltexFile>, String>>,
+    parsed_altex: std::collections::HashMap<
+        String,
+        std::result::Result<Arc<crate::altex_format::AltexFile>, String>,
+    >,
 }
 
 /// Тип кэша "путь `.altex` -> уже распарсенный файл", РАЗДЕЛЯЕМЫЙ между
@@ -163,7 +166,8 @@ pub(super) struct ChunkLoadResult {
 /// перехода на пул планировщика в шапке модуля). Псевдоним — чтобы не
 /// повторять этот громоздкий тип в каждой сигнатуре ниже и в поле
 /// `AlkashEngine::altex_parse_cache`.
-pub(super) type AltexParseCache = Arc<Mutex<std::collections::HashMap<String, Arc<crate::altex_format::AltexFile>>>>;
+pub(super) type AltexParseCache =
+    Arc<Mutex<std::collections::HashMap<String, Arc<crate::altex_format::AltexFile>>>>;
 
 /// Читает и парсит ОДИН чанк мира (.alwchunk) и ВСЕ `.altex`-файлы, на
 /// которые ссылаются его объекты — выполняется на воркер-потоке
@@ -187,13 +191,21 @@ fn load_chunk_data(
     altex_cache: &AltexParseCache,
 ) -> (
     crate::alworld_format::ChunkContent,
-    std::collections::HashMap<String, std::result::Result<Arc<crate::altex_format::AltexFile>, String>>,
+    std::collections::HashMap<
+        String,
+        std::result::Result<Arc<crate::altex_format::AltexFile>, String>,
+    >,
 ) {
-    let content = match crate::alworld_format::ChunkContent::load_from_file(chunk_path.to_string_lossy().as_ref()) {
+    let content = match crate::alworld_format::ChunkContent::load_from_file(
+        chunk_path.to_string_lossy().as_ref(),
+    ) {
         Ok(c) => c,
         Err(e) => {
             if e.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("[CHUNK-LOADER] WARNING: не удалось прочитать чанк {:?}: {:?}", chunk_path, e);
+                eprintln!(
+                    "[CHUNK-LOADER] WARNING: не удалось прочитать чанк {:?}: {:?}",
+                    chunk_path, e
+                );
             }
             crate::alworld_format::ChunkContent::new()
         }
@@ -202,7 +214,10 @@ fn load_chunk_data(
     let mut parsed_altex = std::collections::HashMap::new();
     for obj in &content.objects {
         let altex_path = content.get_string(obj.altex_path_string_id).to_string();
-        if altex_path.is_empty() || altex_path == "placeholder" || parsed_altex.contains_key(&altex_path) {
+        if altex_path.is_empty()
+            || altex_path == "placeholder"
+            || parsed_altex.contains_key(&altex_path)
+        {
             continue;
         }
 
@@ -213,7 +228,10 @@ fn load_chunk_data(
             match crate::altex_format::AltexFile::load(&altex_path) {
                 Ok(file) => {
                     let arc = Arc::new(file);
-                    altex_cache.lock().unwrap().insert(altex_path.clone(), Arc::clone(&arc));
+                    altex_cache
+                        .lock()
+                        .unwrap()
+                        .insert(altex_path.clone(), Arc::clone(&arc));
                     Ok(arc)
                 }
                 Err(e) => Err(format!("{:?}", e)),
@@ -287,10 +305,30 @@ impl AlkashEngine {
 
             let light_type = light.light_type as f32;
             let gpu_light = GPULight {
-                position: [light.position[0], light.position[1], light.position[2], light_type],
-                color: [light.color[0], light.color[1], light.color[2], light.intensity],
-                direction: [light.direction[0], light.direction[1], light.direction[2], light.range],
-                params: [light.spot_outer_angle, light.falloff_type as f32, light.spot_inner_angle, 0.0],
+                position: [
+                    light.position[0],
+                    light.position[1],
+                    light.position[2],
+                    light_type,
+                ],
+                color: [
+                    light.color[0],
+                    light.color[1],
+                    light.color[2],
+                    light.intensity,
+                ],
+                direction: [
+                    light.direction[0],
+                    light.direction[1],
+                    light.direction[2],
+                    light.range,
+                ],
+                params: [
+                    light.spot_outer_angle,
+                    light.falloff_type as f32,
+                    light.spot_inner_angle,
+                    0.0,
+                ],
             };
 
             if let Some(firstfires_id) = self.lights.as_mut().map(|l| l.add_light(&gpu_light)) {
@@ -305,7 +343,12 @@ impl AlkashEngine {
                         base_intensity: light.intensity,
                         direction: light.direction,
                         range: light.range,
-                        params: [light.spot_outer_angle, light.falloff_type as f32, light.spot_inner_angle, 0.0],
+                        params: [
+                            light.spot_outer_angle,
+                            light.falloff_type as f32,
+                            light.spot_inner_angle,
+                            0.0,
+                        ],
                         flicker_enabled: light.flicker_enabled != 0,
                         flicker_speed: light.flicker_speed,
                         flicker_intensity: light.flicker_intensity,
@@ -345,7 +388,11 @@ impl AlkashEngine {
     /// используется подпапка `chunks` рядом с самим .alworld файлом —
     /// разумный дефолт, соответствующий тому, как `create_open_world_demo`-
     /// подобные инструменты обычно раскладывают файлы на диске.
-    pub fn load_world(&mut self, alworld_path: &str, chunks_dir: Option<&str>) -> std::io::Result<()> {
+    pub fn load_world(
+        &mut self,
+        alworld_path: &str,
+        chunks_dir: Option<&str>,
+    ) -> std::io::Result<()> {
         let world_file = crate::alworld_format::AlworldFile::load(alworld_path)?;
 
         let chunks_dir = match chunks_dir {
@@ -361,8 +408,11 @@ impl AlkashEngine {
         let chunk_count = world_file.chunks.len();
         println!(
             "[ENGINE] ✓ Мир загружен: {} ({} чанков по {}м, дальность загрузки {}м/выгрузки {}м)",
-            alworld_path, chunk_count, world_file.header.chunk_size,
-            world_file.streaming_config.load_distance, world_file.streaming_config.unload_distance,
+            alworld_path,
+            chunk_count,
+            world_file.header.chunk_size,
+            world_file.streaming_config.load_distance,
+            world_file.streaming_config.unload_distance,
         );
 
         self.world_generation = self.world_generation.wrapping_add(1);
@@ -392,10 +442,16 @@ impl AlkashEngine {
     /// жёстко захардкожена, а теперь используется как fallback).
     pub fn world_spawn_point(&self) -> Option<(crate::math::Vec3, f32)> {
         let world = self.world.as_ref()?;
-        let spawn = world.world_file.global_objects.iter()
+        let spawn = world
+            .world_file
+            .global_objects
+            .iter()
             .find(|g| g.flags & crate::alworld_format::GLOBAL_OBJECT_FLAG_SPAWN_POINT != 0)?;
         let m = &spawn.transform;
-        Some((crate::math::Vec3::new(m[12], m[13], m[14]), spawn.lod_distances[0]))
+        Some((
+            crate::math::Vec3::new(m[12], m[13], m[14]),
+            spawn.lod_distances[0],
+        ))
     }
 
     /// ДОБАВЛЕНО (World Streaming — подключение к движку): создаёт
@@ -446,7 +502,8 @@ impl AlkashEngine {
                         physics.remove_body(*body_id);
                     }
                 }
-                self.physics_links.retain(|(id, _)| !all_physics_bodies.contains(id));
+                self.physics_links
+                    .retain(|(id, _)| !all_physics_bodies.contains(id));
             }
             println!("[ENGINE] Мир выгружен, все чанки despawn'нуты");
         }
@@ -457,8 +514,14 @@ impl AlkashEngine {
     /// (`load_chunk`), и внешними инструментами экспорта мира должны
     /// придерживаться того же соглашения об именовании
     /// (`chunk_{x}_{y}_{z}.alwchunk`), чтобы `load_chunk` их находил.
-    fn chunk_file_path(chunks_dir: &std::path::Path, chunk: &crate::alworld_format::ChunkDescriptor) -> std::path::PathBuf {
-        chunks_dir.join(format!("chunk_{}_{}_{}.alwchunk", chunk.grid_x, chunk.grid_y, chunk.grid_z))
+    fn chunk_file_path(
+        chunks_dir: &std::path::Path,
+        chunk: &crate::alworld_format::ChunkDescriptor,
+    ) -> std::path::PathBuf {
+        chunks_dir.join(format!(
+            "chunk_{}_{}_{}.alwchunk",
+            chunk.grid_x, chunk.grid_y, chunk.grid_z
+        ))
     }
 
     /// Загружает содержимое ОДНОГО чанка (`ChunkContent` с диска, см.
@@ -499,7 +562,9 @@ impl AlkashEngine {
             (Self::chunk_file_path(&world.chunks_dir, chunk), *chunk)
         };
 
-        let content = match crate::alworld_format::ChunkContent::load_from_file(chunk_path.to_string_lossy().as_ref()) {
+        let content = match crate::alworld_format::ChunkContent::load_from_file(
+            chunk_path.to_string_lossy().as_ref(),
+        ) {
             Ok(c) => c,
             Err(e) => {
                 if e.kind() != std::io::ErrorKind::NotFound {
@@ -522,11 +587,12 @@ impl AlkashEngine {
             let altex_path = content.get_string(obj.altex_path_string_id).to_string();
             let mesh_indices = self.load_object_mesh_sync(&altex_path);
 
-            let physics_body_id = if obj.flags & crate::alworld_format::CHUNK_OBJECT_FLAG_HAS_PHYSICS != 0 {
-                self.add_sphere_body(position[0], position[1], position[2], obj.mass)
-            } else {
-                None
-            };
+            let physics_body_id =
+                if obj.flags & crate::alworld_format::CHUNK_OBJECT_FLAG_HAS_PHYSICS != 0 {
+                    self.add_sphere_body(position[0], position[1], position[2], obj.mass)
+                } else {
+                    None
+                };
 
             let mut first_entity_of_object: Option<crate::scene::EntityId> = None;
             for mesh_index in mesh_indices {
@@ -577,7 +643,9 @@ impl AlkashEngine {
     /// честный синхронный fallback на главном потоке вместо потери чанка.
     fn request_chunk_load(&mut self, chunk_idx: usize) -> bool {
         let chunk_path = {
-            let Some(world) = &self.world else { return true };
+            let Some(world) = &self.world else {
+                return true;
+            };
             let chunk = &world.world_file.chunks[chunk_idx];
             Self::chunk_file_path(&world.chunks_dir, chunk)
         };
@@ -585,13 +653,17 @@ impl AlkashEngine {
         let result_tx = self.chunk_loader_result_tx.clone();
         let altex_cache = Arc::clone(&self.altex_parse_cache);
 
-        let dispatched = self.scheduler.execute(
-            Task::new(chunk_idx as u32, TaskPriority::Low),
-            move || {
-                let (content, parsed_altex) = load_chunk_data(&chunk_path, &altex_cache);
-                let _ = result_tx.send(ChunkLoadResult { chunk_idx, generation, content, parsed_altex });
-            },
-        );
+        let dispatched =
+            self.scheduler
+                .execute(Task::new(chunk_idx as u32, TaskPriority::Low), move || {
+                    let (content, parsed_altex) = load_chunk_data(&chunk_path, &altex_cache);
+                    let _ = result_tx.send(ChunkLoadResult {
+                        chunk_idx,
+                        generation,
+                        content,
+                        parsed_altex,
+                    });
+                });
 
         // ИЗМЕНЕНО: пул занят — чанк возвращается в очередь и уходит в фон на следующем
         // кадре, а не грузится синхронно (диск + парсинг на главном потоке давали фриз кадра).
@@ -627,11 +699,12 @@ impl AlkashEngine {
             let altex_path = content.get_string(obj.altex_path_string_id).to_string();
             let mesh_indices = self.load_object_mesh_from_parsed(&altex_path, &parsed_altex);
 
-            let physics_body_id = if obj.flags & crate::alworld_format::CHUNK_OBJECT_FLAG_HAS_PHYSICS != 0 {
-                self.add_sphere_body(position[0], position[1], position[2], obj.mass)
-            } else {
-                None
-            };
+            let physics_body_id =
+                if obj.flags & crate::alworld_format::CHUNK_OBJECT_FLAG_HAS_PHYSICS != 0 {
+                    self.add_sphere_body(position[0], position[1], position[2], obj.mass)
+                } else {
+                    None
+                };
 
             let mut first_entity_of_object: Option<crate::scene::EntityId> = None;
             for mesh_index in mesh_indices {
@@ -686,7 +759,8 @@ impl AlkashEngine {
                     physics.remove_body(*body_id);
                 }
             }
-            self.physics_links.retain(|(id, _)| !physics_bodies.contains(id));
+            self.physics_links
+                .retain(|(id, _)| !physics_bodies.contains(id));
         }
         if let Some(world) = &mut self.world {
             world.chunk_states[chunk_idx].loaded = false;
@@ -719,7 +793,8 @@ impl AlkashEngine {
         };
 
         let moved_far_enough = (camera_pos - world.last_streaming_origin).length_squared() > 1.0;
-        let interval_elapsed = world.frames_since_streaming_update >= WORLD_STREAMING_INTERVAL_FRAMES;
+        let interval_elapsed =
+            world.frames_since_streaming_update >= WORLD_STREAMING_INTERVAL_FRAMES;
         if !moved_far_enough && !interval_elapsed {
             if let Some(world) = &mut self.world {
                 world.frames_since_streaming_update += 1;
@@ -727,8 +802,10 @@ impl AlkashEngine {
             return;
         }
 
-        let load_distance_sq = world.world_file.streaming_config.load_distance * world.world_file.streaming_config.load_distance;
-        let unload_distance_sq = world.world_file.streaming_config.unload_distance * world.world_file.streaming_config.unload_distance;
+        let load_distance_sq = world.world_file.streaming_config.load_distance
+            * world.world_file.streaming_config.load_distance;
+        let unload_distance_sq = world.world_file.streaming_config.unload_distance
+            * world.world_file.streaming_config.unload_distance;
 
         let mut newly_queued_load = 0;
         let mut newly_queued_unload = 0;
@@ -796,7 +873,9 @@ impl AlkashEngine {
 
         let mut integrate_budget = CHUNK_LOAD_BUDGET_PER_FRAME;
         while integrate_budget > 0 {
-            let Ok(result) = self.chunk_loader_rx.try_recv() else { break };
+            let Ok(result) = self.chunk_loader_rx.try_recv() else {
+                break;
+            };
 
             let current_generation = self.world_generation;
             if result.generation != current_generation {

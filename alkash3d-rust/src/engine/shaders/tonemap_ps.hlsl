@@ -276,5 +276,17 @@ float4 main(PS_INPUT input) : SV_TARGET {
     } else {
         combined = SceneHDR(input.uv, vel);
     }
-    return Finish(input, combined);
+    float4 output = Finish(input, combined);
+    // Desktop HUD reticle.  It is composed after the 3D image: it has no
+    // world-space depth, cannot stick to walls, and stays centred like in a
+    // normal first-person game. mbParams.z is 0/off, 1/yellow, 2/green.
+    if (mbParams.z > 0.5) {
+        float2 p = (input.uv - 0.5) * float2(_padding.y, 1.0);
+        float horizontal = step(abs(p.y), 0.0014) * step(abs(p.x), 0.015);
+        float vertical = step(abs(p.x), 0.0014) * step(abs(p.y), 0.015);
+        float cross = max(horizontal, vertical);
+        float3 color = mbParams.z > 1.5 ? float3(0.15, 1.0, 0.25) : float3(1.0, 0.85, 0.12);
+        output.rgb = lerp(output.rgb, color, cross);
+    }
+    return output;
 }

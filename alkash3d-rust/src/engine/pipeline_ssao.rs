@@ -27,12 +27,12 @@
 //! логический проход с собственными root signature/PSO/ресурсами, тот же
 //! принцип модульности, что уже применён к bloom/shadow/occluder/volumetric.
 
+use super::AlkashEngine;
+use crate::buffer::Buffer;
+use crate::shader::ShaderBlob;
+use crate::STATE;
 use windows::core::*;
 use windows::Win32::Foundation::*;
-use crate::STATE;
-use crate::shader::ShaderBlob;
-use crate::buffer::Buffer;
-use super::AlkashEngine;
 
 impl AlkashEngine {
     /// Компилирует вершинный (тот же fullscreen-triangle приём, что и у
@@ -56,7 +56,11 @@ impl AlkashEngine {
         // объявление ресурса и тело этих двух функций. Выбор делается через
         // `#ifdef MSAA` в shaders/ssao_ps.hlsl; `#line 1` сохраняет номера
         // строк в ошибках компиляции такими же, как в самом .hlsl-файле.
-        let msaa_define = if self.msaa_samples > 1 { "#define MSAA 1\n#line 1\n" } else { "" };
+        let msaa_define = if self.msaa_samples > 1 {
+            "#define MSAA 1\n#line 1\n"
+        } else {
+            ""
+        };
         let ps_source = format!("{}{}", msaa_define, include_str!("shaders/ssao_ps.hlsl"));
 
         self.ssao_vs = Some(ShaderBlob::compile(vs_source, "vs_5_0", "main")?);
@@ -148,7 +152,10 @@ impl AlkashEngine {
                         err.GetBufferPointer() as *const u8,
                         err.GetBufferSize(),
                     );
-                    eprintln!("SSAO root signature error: {}", String::from_utf8_lossy(err_data));
+                    eprintln!(
+                        "SSAO root signature error: {}",
+                        String::from_utf8_lossy(err_data)
+                    );
                 }
                 return Err(Error::from_hresult(HRESULT::from(hr)));
             }
@@ -163,7 +170,9 @@ impl AlkashEngine {
             self.ssao_root_signature = Some(root_sig);
         }
 
-        println!("[ENGINE] ✓ SSAO root signature created (SRV table t0 + point sampler s0 + CBV b0)");
+        println!(
+            "[ENGINE] ✓ SSAO root signature created (SRV table t0 + point sampler s0 + CBV b0)"
+        );
         Ok(())
     }
 
@@ -176,7 +185,9 @@ impl AlkashEngine {
     pub(super) fn create_ssao_pipeline_state(&mut self) -> Result<()> {
         use windows::Win32::Foundation::{FALSE, TRUE};
         use windows::Win32::Graphics::Direct3D12::*;
-        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+        };
 
         let vs = self.ssao_vs.as_ref().unwrap();
         let ps = self.ssao_ps.as_ref().unwrap();
@@ -260,9 +271,21 @@ impl AlkashEngine {
             IBStripCutValue: D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
             PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
             NumRenderTargets: 1,
-            RTVFormats: [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN],
+            RTVFormats: [
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+            ],
             DSVFormat: DXGI_FORMAT_UNKNOWN,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             NodeMask: 0,
             CachedPSO: D3D12_CACHED_PIPELINE_STATE::default(),
             Flags: D3D12_PIPELINE_STATE_FLAG_NONE,
@@ -306,7 +329,12 @@ impl AlkashEngine {
         let ao_width = (rw / 2).max(1);
         let ao_height = (rh / 2).max(1);
 
-        let texture = crate::render::RenderTexture::create_hdr_target(ao_width, ao_height, 1, windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_RENDER_TARGET)?;
+        let texture = crate::render::RenderTexture::create_hdr_target(
+            ao_width,
+            ao_height,
+            1,
+            windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_RENDER_TARGET,
+        )?;
 
         let rtv_heap = crate::heap::DescriptorHeap::create_rtv_heap(1)?;
         let depth_srv_heap = crate::heap::DescriptorHeap::create_cbv_srv_uav_heap(1)?;
@@ -323,8 +351,10 @@ impl AlkashEngine {
         let rtv = crate::heap::DescriptorHeap::get_cpu_handle(&rtv_heap, 0, rtv_size);
         texture.create_rtv(rtv)?;
 
-        let depth_dst = crate::heap::DescriptorHeap::get_cpu_handle(&depth_srv_heap, 0, cbv_srv_uav_size);
-        let depth_gpu = crate::heap::DescriptorHeap::get_gpu_handle(&depth_srv_heap, 0, cbv_srv_uav_size);
+        let depth_dst =
+            crate::heap::DescriptorHeap::get_cpu_handle(&depth_srv_heap, 0, cbv_srv_uav_size);
+        let depth_gpu =
+            crate::heap::DescriptorHeap::get_gpu_handle(&depth_srv_heap, 0, cbv_srv_uav_size);
         let renderer = self.renderer.as_ref().ok_or_else(|| {
             eprintln!("[ENGINE] ERROR: create_ssao_resources() called before renderer initialized");
             Error::from_hresult(HRESULT(1))
@@ -342,7 +372,10 @@ impl AlkashEngine {
             self.ssao_constant_buffer = Some(params_cb);
         }
 
-        println!("[ENGINE] ✓ SSAO resources created: {}x{} half-res target", ao_width, ao_height);
+        println!(
+            "[ENGINE] ✓ SSAO resources created: {}x{} half-res target",
+            ao_width, ao_height
+        );
 
         self.create_ssao_final_srv()?;
         self.create_ssao_blur_resources(ao_width, ao_height)?;
@@ -358,7 +391,9 @@ impl AlkashEngine {
     /// пересоздания (init + каждый resize через `window.rs`).
     fn create_ssao_blur_resources(&mut self, ao_width: u32, ao_height: u32) -> Result<()> {
         let blur_texture = crate::render::RenderTexture::create_hdr_target(
-            ao_width, ao_height, 1,
+            ao_width,
+            ao_height,
+            1,
             windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_RENDER_TARGET,
         )?;
 
@@ -381,13 +416,19 @@ impl AlkashEngine {
         let rtv = crate::heap::DescriptorHeap::get_cpu_handle(&rtv_heap, 0, rtv_size);
         blur_texture.create_rtv(rtv)?;
 
-        let raw_srv_cpu = crate::heap::DescriptorHeap::get_cpu_handle(&srv_heap, 0, cbv_srv_uav_size);
-        let raw_srv_gpu = crate::heap::DescriptorHeap::get_gpu_handle(&srv_heap, 0, cbv_srv_uav_size);
-        let mid_srv_cpu = crate::heap::DescriptorHeap::get_cpu_handle(&srv_heap, 1, cbv_srv_uav_size);
-        let mid_srv_gpu = crate::heap::DescriptorHeap::get_gpu_handle(&srv_heap, 1, cbv_srv_uav_size);
+        let raw_srv_cpu =
+            crate::heap::DescriptorHeap::get_cpu_handle(&srv_heap, 0, cbv_srv_uav_size);
+        let raw_srv_gpu =
+            crate::heap::DescriptorHeap::get_gpu_handle(&srv_heap, 0, cbv_srv_uav_size);
+        let mid_srv_cpu =
+            crate::heap::DescriptorHeap::get_cpu_handle(&srv_heap, 1, cbv_srv_uav_size);
+        let mid_srv_gpu =
+            crate::heap::DescriptorHeap::get_gpu_handle(&srv_heap, 1, cbv_srv_uav_size);
 
         let raw_texture = self.ssao_texture.as_ref().ok_or_else(|| {
-            eprintln!("[ENGINE] ERROR: create_ssao_blur_resources() called before ssao_texture created");
+            eprintln!(
+                "[ENGINE] ERROR: create_ssao_blur_resources() called before ssao_texture created"
+            );
             Error::from_hresult(HRESULT(1))
         })?;
         raw_texture.create_srv(raw_srv_cpu)?;
@@ -443,7 +484,11 @@ impl AlkashEngine {
             eprintln!("[ENGINE] ERROR: create_ssao_final_srv() called before ssao_texture created");
             Error::from_hresult(HRESULT(1))
         })?;
-        let dst = crate::heap::DescriptorHeap::get_cpu_handle(&renderer.srv_uav_heap, 3, cbv_srv_uav_size);
+        let dst = crate::heap::DescriptorHeap::get_cpu_handle(
+            &renderer.srv_uav_heap,
+            3,
+            cbv_srv_uav_size,
+        );
         texture.create_srv(dst)?;
         Ok(())
     }

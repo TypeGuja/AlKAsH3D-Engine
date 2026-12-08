@@ -10,12 +10,15 @@
 //! `engine/pipeline_*.rs`) — здесь они объединены с `compile_default_shaders`
 //! логически, т.к. все три относятся к одному и тому же основному проходу.
 
+use super::{
+    AlkashEngine, Vertex, GI_IRRADIANCE_SLOT, NUM_CASCADES, POINT_SHADOW_ATLAS_SLOT,
+    SPOT_SHADOW_ATLAS_SLOT,
+};
+use crate::pso::PipelineState;
+use crate::shader::ShaderBlob;
+use crate::STATE;
 use windows::core::*;
 use windows::Win32::Foundation::*;
-use crate::STATE;
-use crate::shader::ShaderBlob;
-use crate::pso::PipelineState;
-use super::{AlkashEngine, Vertex, NUM_CASCADES, SPOT_SHADOW_ATLAS_SLOT, POINT_SHADOW_ATLAS_SLOT, GI_IRRADIANCE_SLOT};
 
 impl AlkashEngine {
     pub(super) fn compile_default_shaders(&mut self) -> Result<()> {
@@ -28,7 +31,9 @@ impl AlkashEngine {
         self.vs = Some(ShaderBlob::compile(vs_source, "vs_5_0", "main")?);
         self.ps = Some(ShaderBlob::compile(ps_source, "ps_5_0", "main")?);
 
-        println!("[ENGINE] ✓ Default shaders compiled (нормали + сетка каллинга + spot-конус фонарей)");
+        println!(
+            "[ENGINE] ✓ Default shaders compiled (нормали + сетка каллинга + spot-конус фонарей)"
+        );
         Ok(())
     }
 
@@ -356,7 +361,10 @@ impl AlkashEngine {
                         err.GetBufferPointer() as *const u8,
                         err.GetBufferSize(),
                     );
-                    eprintln!("Root signature error: {}", String::from_utf8_lossy(err_data));
+                    eprintln!(
+                        "Root signature error: {}",
+                        String::from_utf8_lossy(err_data)
+                    );
                 }
                 return Err(Error::from_hresult(HRESULT::from(hr)));
             }
@@ -381,7 +389,9 @@ impl AlkashEngine {
         let root_sig = self.root_signature.as_ref().unwrap();
 
         let pso = PipelineState::create_graphics(
-            vs, ps, root_sig,
+            vs,
+            ps,
+            root_sig,
             Vertex::STRIDE,
             // HDR-цвет + ambient (см. Renderer::ambient_target) — оба RGBA16F.
             &[
@@ -401,7 +411,9 @@ impl AlkashEngine {
         // HDR-цвет, без записи во второй target (ambient — прозрачным он
         // добавляется прямо в цвет) и без записи глубины.
         let transparent = PipelineState::create_graphics_transparent(
-            vs, ps, root_sig,
+            vs,
+            ps,
+            root_sig,
             Vertex::STRIDE,
             &[
                 windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -417,7 +429,9 @@ impl AlkashEngine {
 
         // ДОБАВЛЕНО (отражения лучами в стекле): см. PipelineState::create_graphics_glass.
         let glass = PipelineState::create_graphics_glass(
-            vs, ps, root_sig,
+            vs,
+            ps,
+            root_sig,
             Vertex::STRIDE,
             &[
                 windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -432,13 +446,17 @@ impl AlkashEngine {
 
         // ДОБАВЛЕНО (предпроход глубины): см. PipelineState::create_depth_prepass.
         self.prepass_pipeline_state = Some(PipelineState::create_depth_prepass(
-            vs, ps, root_sig,
+            vs,
+            ps,
+            root_sig,
             Vertex::STRIDE,
             windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_D32_FLOAT,
             self.msaa_samples,
         )?);
         self.after_prepass_pipeline_state = Some(PipelineState::create_graphics_after_prepass(
-            vs, ps, root_sig,
+            vs,
+            ps,
+            root_sig,
             Vertex::STRIDE,
             &[
                 windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT,

@@ -20,7 +20,13 @@ impl AlkashEngine {
     pub fn load_gltf(&mut self, path: &str) -> Result<GltfModel, String> {
         let model = crate::gltf::load(std::path::Path::new(path))?;
         let out = self.add_gltf(&model);
-        println!("[glTF] {}: {} частей, {} материалов, {} текстур", path, model.primitives.len(), model.materials.len(), model.textures.iter().filter(|t| t.is_some()).count());
+        println!(
+            "[glTF] {}: {} частей, {} материалов, {} текстур",
+            path,
+            model.primitives.len(),
+            model.materials.len(),
+            model.textures.iter().filter(|t| t.is_some()).count()
+        );
         Ok(out)
     }
 
@@ -38,10 +44,18 @@ impl AlkashEngine {
                 .map(|v| {
                     // цвет вершины * коэффициент — тот же множитель альбедо, что в glTF
                     Vertex::with_normal_uv_tangent(
-                        v.position[0], v.position[1], v.position[2],
-                        v.normal[0], v.normal[1], v.normal[2],
-                        v.color[0] * c[0], v.color[1] * c[1], v.color[2] * c[2], v.color[3] * c[3],
-                        v.uv[0], v.uv[1],
+                        v.position[0],
+                        v.position[1],
+                        v.position[2],
+                        v.normal[0],
+                        v.normal[1],
+                        v.normal[2],
+                        v.color[0] * c[0],
+                        v.color[1] * c[1],
+                        v.color[2] * c[2],
+                        v.color[3] * c[3],
+                        v.uv[0],
+                        v.uv[1],
                         v.tangent,
                     )
                 })
@@ -63,7 +77,13 @@ impl AlkashEngine {
                 AlphaMode::Blend => mesh.blend = true,
             }
             if let Some(t) = mat.base_color_texture {
-                mesh.albedo_srv_index = *cache.entry((t, 0, [0, 0])).or_insert_with(|| model.textures.get(t).and_then(|i| i.as_ref()).and_then(|img| self.create_texture_rgba(img.width, img.height, &img.rgba)));
+                mesh.albedo_srv_index = *cache.entry((t, 0, [0, 0])).or_insert_with(|| {
+                    model
+                        .textures
+                        .get(t)
+                        .and_then(|i| i.as_ref())
+                        .and_then(|img| self.create_texture_rgba(img.width, img.height, &img.rgba))
+                });
             }
             if let Some(t) = mat.normal_texture {
                 let key = (t, 1, [mat.normal_scale.to_bits(), 0]);
@@ -83,7 +103,11 @@ impl AlkashEngine {
             }
             meshes.push(self.add_mesh(mesh));
         }
-        GltfModel { meshes, bounds_min: model.bounds_min, bounds_max: model.bounds_max }
+        GltfModel {
+            meshes,
+            bounds_min: model.bounds_min,
+            bounds_max: model.bounds_max,
+        }
     }
 }
 
@@ -93,7 +117,11 @@ fn normal_pixels(img: &Image, scale: f32) -> Vec<u8> {
     let mut out = img.rgba.clone();
     for p in out.chunks_exact_mut(4) {
         if scale != 1.0 {
-            let mut n = [p[0] as f32 / 127.5 - 1.0, p[1] as f32 / 127.5 - 1.0, p[2] as f32 / 127.5 - 1.0];
+            let mut n = [
+                p[0] as f32 / 127.5 - 1.0,
+                p[1] as f32 / 127.5 - 1.0,
+                p[2] as f32 / 127.5 - 1.0,
+            ];
             n[0] *= scale;
             n[1] *= scale;
             let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
@@ -126,14 +154,22 @@ mod tests {
 
     #[test]
     fn metallic_roughness_channels_are_swapped_into_engine_order() {
-        let img = Image { width: 1, height: 1, rgba: vec![9, 200, 100, 7] };
+        let img = Image {
+            width: 1,
+            height: 1,
+            rgba: vec![9, 200, 100, 7],
+        };
         let p = metallic_roughness_pixels(&img, 0.5, 1.0);
         assert_eq!(&p[..], &[50, 200, 0, 255]);
     }
 
     #[test]
     fn normal_scale_zero_flattens_the_map() {
-        let img = Image { width: 1, height: 1, rgba: vec![200, 60, 220, 255] };
+        let img = Image {
+            width: 1,
+            height: 1,
+            rgba: vec![200, 60, 220, 255],
+        };
         let p = normal_pixels(&img, 0.0);
         assert_eq!((p[0], p[1]), (128, 128));
         assert!(p[2] > 250);

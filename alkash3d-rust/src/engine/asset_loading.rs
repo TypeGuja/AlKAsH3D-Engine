@@ -10,11 +10,14 @@
 //! `integrate_loaded_chunk` (world streaming, отдельный подмодуль) и
 //! `render_frame` (остаются в mod.rs/render_frame.rs).
 
+use super::{
+    AlkashEngine, Mesh, Vertex, NUM_CASCADES, POINT_SHADOW_ATLAS_SLOT, SHADOW_TABLE_SLOTS,
+    SPOT_SHADOW_ATLAS_SLOT,
+};
+use crate::STATE;
 use std::sync::Arc;
 use windows::core::*;
 use windows::Win32::Foundation::*;
-use super::{AlkashEngine, Vertex, Mesh, NUM_CASCADES, SHADOW_TABLE_SLOTS, SPOT_SHADOW_ATLAS_SLOT, POINT_SHADOW_ATLAS_SLOT};
-use crate::STATE;
 
 impl AlkashEngine {
     /// ДОБАВЛЕНО (Задача #14: загрузчик .altex -> GPU Mesh). Возвращает
@@ -70,7 +73,8 @@ impl AlkashEngine {
                     altex_path, e
                 );
                 let fallback = vec![self.load_placeholder_mesh()];
-                self.altex_mesh_cache.insert(altex_path.to_string(), fallback.clone());
+                self.altex_mesh_cache
+                    .insert(altex_path.to_string(), fallback.clone());
                 return fallback;
             }
         };
@@ -89,7 +93,10 @@ impl AlkashEngine {
     pub(super) fn load_object_mesh_from_parsed(
         &mut self,
         altex_path: &str,
-        parsed_altex: &std::collections::HashMap<String, std::result::Result<Arc<crate::altex_format::AltexFile>, String>>,
+        parsed_altex: &std::collections::HashMap<
+            String,
+            std::result::Result<Arc<crate::altex_format::AltexFile>, String>,
+        >,
     ) -> Vec<usize> {
         if altex_path.is_empty() || altex_path == "placeholder" {
             return vec![self.load_placeholder_mesh()];
@@ -107,7 +114,8 @@ impl AlkashEngine {
                     altex_path, e
                 );
                 let fallback = vec![self.load_placeholder_mesh()];
-                self.altex_mesh_cache.insert(altex_path.to_string(), fallback.clone());
+                self.altex_mesh_cache
+                    .insert(altex_path.to_string(), fallback.clone());
                 return fallback;
             }
             None => {
@@ -116,7 +124,8 @@ impl AlkashEngine {
                     altex_path
                 );
                 let fallback = vec![self.load_placeholder_mesh()];
-                self.altex_mesh_cache.insert(altex_path.to_string(), fallback.clone());
+                self.altex_mesh_cache
+                    .insert(altex_path.to_string(), fallback.clone());
                 return fallback;
             }
         };
@@ -132,7 +141,11 @@ impl AlkashEngine {
     /// текстурами. Тело — ДОСЛОВНО то же самое, что было в старой
     /// `load_object_mesh` после строки `let altex = ...`. Всегда
     /// вызывается с главного потока (создаёт GPU mesh/texture ресурсы).
-    fn build_meshes_from_altex(&mut self, altex: &crate::altex_format::AltexFile, altex_path: &str) -> Vec<usize> {
+    fn build_meshes_from_altex(
+        &mut self,
+        altex: &crate::altex_format::AltexFile,
+        altex_path: &str,
+    ) -> Vec<usize> {
         let mut mesh_indices = Vec::with_capacity(altex.meshes.len());
         for altex_mesh in &altex.meshes {
             let v_start = altex_mesh.vertex_offset as usize;
@@ -162,16 +175,35 @@ impl AlkashEngine {
                 Ok(mut mesh) => {
                     if let Some(material) = altex.materials.get(altex_mesh.material_id as usize) {
                         if material.albedo_map != 0xFFFFFFFF {
-                            mesh.albedo_srv_index = self.load_altex_map_srv(altex, altex_path, material.albedo_map, "albedo");
+                            mesh.albedo_srv_index = self.load_altex_map_srv(
+                                altex,
+                                altex_path,
+                                material.albedo_map,
+                                "albedo",
+                            );
                         }
 
                         if material.normal_map != 0xFFFFFFFF {
-                            mesh.normal_srv_index = self.load_altex_map_srv(altex, altex_path, material.normal_map, "normal");
+                            mesh.normal_srv_index = self.load_altex_map_srv(
+                                altex,
+                                altex_path,
+                                material.normal_map,
+                                "normal",
+                            );
                         }
 
-                        if material.metallic_map != 0xFFFFFFFF && material.metallic_map == material.roughness_map {
-                            mesh.mr_srv_index = self.load_altex_map_srv(altex, altex_path, material.metallic_map, "metallic-roughness");
-                        } else if material.metallic_map != 0xFFFFFFFF || material.roughness_map != 0xFFFFFFFF {
+                        if material.metallic_map != 0xFFFFFFFF
+                            && material.metallic_map == material.roughness_map
+                        {
+                            mesh.mr_srv_index = self.load_altex_map_srv(
+                                altex,
+                                altex_path,
+                                material.metallic_map,
+                                "metallic-roughness",
+                            );
+                        } else if material.metallic_map != 0xFFFFFFFF
+                            || material.roughness_map != 0xFFFFFFFF
+                        {
                             eprintln!(
                                 "[ENGINE] WARNING: .altex '{}' содержит РАЗДЕЛЬНЫЕ metallic_map/roughness_map (индексы {} и {}) — объединение раздельных текстур в одну ORM-карту пока не реализовано, используются скалярные metallic={}/roughness={} материала",
                                 altex_path, material.metallic_map, material.roughness_map, material.metallic, material.roughness
@@ -181,7 +213,11 @@ impl AlkashEngine {
                         mesh.material_metallic = material.metallic;
                         mesh.material_roughness = material.roughness;
                         mesh.material_emissive = material.emissive;
-                        let material_name = altex.strings.get(material.name_id as usize).map(String::as_str).unwrap_or("");
+                        let material_name = altex
+                            .strings
+                            .get(material.name_id as usize)
+                            .map(String::as_str)
+                            .unwrap_or("");
                         mesh.light_emitter_area = light_emitter_area_for_material(material_name);
                     }
                     mesh.max_draw_distance = Self::detail_draw_distance(altex_path);
@@ -202,7 +238,8 @@ impl AlkashEngine {
             mesh_indices.push(self.load_placeholder_mesh());
         }
 
-        self.altex_mesh_cache.insert(altex_path.to_string(), mesh_indices.clone());
+        self.altex_mesh_cache
+            .insert(altex_path.to_string(), mesh_indices.clone());
         mesh_indices
     }
 
@@ -227,11 +264,24 @@ impl AlkashEngine {
             .map(|s| s.to_string_lossy().to_lowercase())
             .unwrap_or_default();
         const TABLE: &[(&str, f32)] = &[
-            ("glyphs_", 120.0), ("addr_", 120.0), ("sign_", 180.0), ("signal_", 250.0),
-            ("wood_planks", 150.0), ("door_metal", 150.0), ("entrance_lamp", 200.0), ("insulator", 250.0),
-            ("cable", 300.0), ("paint_", 250.0), ("glass_shelter", 250.0), ("boom_stripes", 250.0),
-            ("steel_grey", 350.0), ("fence_metal", 300.0), ("lamp_", 450.0), ("road_marking", 400.0),
-            ("bronze", 400.0), ("granite", 350.0),
+            ("glyphs_", 120.0),
+            ("addr_", 120.0),
+            ("sign_", 180.0),
+            ("signal_", 250.0),
+            ("wood_planks", 150.0),
+            ("door_metal", 150.0),
+            ("entrance_lamp", 200.0),
+            ("insulator", 250.0),
+            ("cable", 300.0),
+            ("paint_", 250.0),
+            ("glass_shelter", 250.0),
+            ("boom_stripes", 250.0),
+            ("steel_grey", 350.0),
+            ("fence_metal", 300.0),
+            ("lamp_", 450.0),
+            ("road_marking", 400.0),
+            ("bronze", 400.0),
+            ("granite", 350.0),
         ];
         for (prefix, d) in TABLE {
             if name.starts_with(prefix) {
@@ -269,7 +319,11 @@ impl AlkashEngine {
             normal[0] * tangent[1] - normal[1] * tangent[0],
         ];
         let dot = cross[0] * bitangent[0] + cross[1] * bitangent[1] + cross[2] * bitangent[2];
-        if dot < 0.0 { -1.0 } else { 1.0 }
+        if dot < 0.0 {
+            -1.0
+        } else {
+            1.0
+        }
     }
 
     /// Возвращает mesh_index единичного placeholder-куба, используемого,
@@ -331,7 +385,11 @@ impl AlkashEngine {
 
         for cascade in 0..NUM_CASCADES {
             if let Some(shadow_map) = &self.shadow_maps[cascade] {
-                let cpu_handle = crate::heap::DescriptorHeap::get_cpu_handle(&heap, cascade as u32, cbv_srv_uav_size);
+                let cpu_handle = crate::heap::DescriptorHeap::get_cpu_handle(
+                    &heap,
+                    cascade as u32,
+                    cbv_srv_uav_size,
+                );
                 if let Err(e) = shadow_map.create_shadow_srv(cpu_handle) {
                     eprintln!(
                         "[ENGINE] WARNING: не удалось повторно создать SRV shadow-каскада {} при росте shadow_srv_heap: {:?}",
@@ -342,21 +400,31 @@ impl AlkashEngine {
         }
         // ДОБАВЛЕНО (тени фонарей): SRV spot-атласа тоже живёт в этом хипе.
         if let Some(atlas) = &self.spot_shadow_atlas {
-            let cpu_handle = crate::heap::DescriptorHeap::get_cpu_handle(&heap, SPOT_SHADOW_ATLAS_SLOT as u32, cbv_srv_uav_size);
+            let cpu_handle = crate::heap::DescriptorHeap::get_cpu_handle(
+                &heap,
+                SPOT_SHADOW_ATLAS_SLOT as u32,
+                cbv_srv_uav_size,
+            );
             if let Err(e) = atlas.create_shadow_srv(cpu_handle) {
                 eprintln!("[ENGINE] WARNING: не удалось повторно создать SRV spot-атласа при росте shadow_srv_heap: {:?}", e);
             }
         }
         if let Some(atlas) = &self.point_shadow_atlas {
-            let cpu_handle = crate::heap::DescriptorHeap::get_cpu_handle(&heap, POINT_SHADOW_ATLAS_SLOT as u32, cbv_srv_uav_size);
+            let cpu_handle = crate::heap::DescriptorHeap::get_cpu_handle(
+                &heap,
+                POINT_SHADOW_ATLAS_SLOT as u32,
+                cbv_srv_uav_size,
+            );
             if let Err(e) = atlas.create_shadow_srv(cpu_handle) {
                 eprintln!("[ENGINE] WARNING: не удалось повторно создать SRV point-атласа при росте shadow_srv_heap: {:?}", e);
             }
         }
 
         for (index, texture) in self.material_textures.iter().enumerate() {
+            let Some(texture) = texture else { continue };
             let slot = SHADOW_TABLE_SLOTS as u32 + index as u32;
-            let cpu_handle = crate::heap::DescriptorHeap::get_cpu_handle(&heap, slot, cbv_srv_uav_size);
+            let cpu_handle =
+                crate::heap::DescriptorHeap::get_cpu_handle(&heap, slot, cbv_srv_uav_size);
             if let Err(e) = texture.create_srv(cpu_handle) {
                 eprintln!(
                     "[ENGINE] WARNING: не удалось повторно создать SRV текстуры {} при росте shadow_srv_heap: {:?}",
@@ -392,10 +460,21 @@ impl AlkashEngine {
     fn register_material_texture(&mut self, width: u32, height: u32, pixels: &[u8]) -> Result<u32> {
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
 
-        let texture = crate::texture::Texture::create_texture2d(width, height, DXGI_FORMAT_R8G8B8A8_UNORM, Some(pixels))?;
+        let texture = crate::texture::Texture::create_texture2d(
+            width,
+            height,
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+            Some(pixels),
+        )?;
 
-        let local_index = self.material_texture_count;
-        self.ensure_material_srv_capacity(local_index + 1)?;
+        let reused = self.free_material_texture_slots.pop();
+        let local_index = reused.unwrap_or(self.material_texture_count);
+        if let Err(error) = self.ensure_material_srv_capacity(local_index + 1) {
+            if reused.is_some() {
+                self.free_material_texture_slots.push(local_index);
+            }
+            return Err(error);
+        }
 
         let cbv_srv_uav_size = {
             let state = STATE.lock().unwrap();
@@ -404,27 +483,109 @@ impl AlkashEngine {
         let slot = SHADOW_TABLE_SLOTS as u32 + local_index;
         let heap = self.shadow_srv_heap.as_ref().unwrap();
         let cpu_handle = crate::heap::DescriptorHeap::get_cpu_handle(heap, slot, cbv_srv_uav_size);
-        texture.create_srv(cpu_handle)?;
+        if let Err(error) = texture.create_srv(cpu_handle) {
+            if reused.is_some() {
+                self.free_material_texture_slots.push(local_index);
+            }
+            return Err(error);
+        }
+        if reused.is_none() {
+            self.material_texture_count += 1;
+        }
 
-        self.material_textures.push(texture);
-        self.material_texture_count += 1;
+        if local_index as usize == self.material_textures.len() {
+            self.material_textures.push(Some(texture));
+        } else {
+            self.material_textures[local_index as usize] = Some(texture);
+        }
         // ДОБАВЛЕНО (DDGI): средний цвет текстуры в линейном пространстве
         // (пиксели — sRGB), с учётом альфы как доли покрытия.
         let mut sum = [0.0f64; 3];
         let mut count = 0.0f64;
         let lin = |c: u8| {
             let c = c as f64 / 255.0;
-            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
         };
-        for px in pixels.chunks_exact(4).step_by(((pixels.len() / 4) / 65536).max(1)) {
+        for px in pixels
+            .chunks_exact(4)
+            .step_by(((pixels.len() / 4) / 65536).max(1))
+        {
             let a = px[3] as f64 / 255.0;
             for c in 0..3 {
                 sum[c] += lin(px[c]) * a;
             }
             count += a;
         }
-        self.material_texture_avg.push(if count > 0.0 { sum.map(|s| (s / count) as f32) } else { [1.0; 3] });
+        let avg = if count > 0.0 {
+            sum.map(|s| (s / count) as f32)
+        } else {
+            [1.0; 3]
+        };
+        if local_index as usize == self.material_texture_avg.len() {
+            self.material_texture_avg.push(Some(avg));
+        } else {
+            self.material_texture_avg[local_index as usize] = Some(avg);
+        }
         Ok(slot)
+    }
+
+    /// Освободить material-текстуру, когда все меши, которые на неё
+    /// ссылаются, уже выгружены. Возвращённый слот можно безопасно занять
+    /// новой текстурой; перед удалением ждём завершения кадров GPU.
+    pub fn release_material_texture(&mut self, srv_index: u32) -> bool {
+        self.release_material_textures(&[srv_index]).contains(&srv_index)
+    }
+
+    /// Групповое освобождение material-текстур; GPU ожидается только один
+    /// раз на весь набор индексов.
+    pub fn release_material_textures(&mut self, srv_indices: &[u32]) -> Vec<u32> {
+        let mut local_indices: Vec<u32> = srv_indices
+            .iter()
+            .copied()
+            .filter(|&srv_index| {
+                self.white_texture_srv_index != Some(srv_index)
+                    && self.flat_normal_srv_index != Some(srv_index)
+                    && self.neutral_mr_srv_index != Some(srv_index)
+            })
+            .filter_map(|srv_index| {
+                let local = srv_index.checked_sub(SHADOW_TABLE_SLOTS as u32)?;
+                let mesh_references_slot = self.meshes.iter().any(|mesh| {
+                    mesh.albedo_srv_index == Some(srv_index)
+                        || mesh.normal_srv_index == Some(srv_index)
+                        || mesh.mr_srv_index == Some(srv_index)
+                        || mesh.detail_srv_index == Some(srv_index)
+                });
+                (!mesh_references_slot
+                    && self.material_textures
+                    .get(local as usize)
+                    .is_some_and(Option::is_some))
+                    .then_some(local)
+            })
+            .collect();
+        local_indices.sort_unstable();
+        local_indices.dedup();
+        if local_indices.is_empty() {
+            return Vec::new();
+        }
+
+        self.wait_for_all_frames_idle_before_realloc();
+        let mut released = Vec::with_capacity(local_indices.len());
+        for local in local_indices {
+            let index = local as usize;
+            self.material_textures[index] = None;
+            if let Some(avg) = self.material_texture_avg.get_mut(index) {
+                *avg = None;
+            }
+            let srv = SHADOW_TABLE_SLOTS as u32 + local;
+            self.texture_cache.retain(|_, index| *index != srv);
+            self.free_material_texture_slots.push(local);
+            released.push(srv);
+        }
+        released
     }
 
     /// ДОБАВЛЕНО (Задача #15). Нейтральная белая 1x1 RGBA8(255,255,255,255)
@@ -488,7 +649,10 @@ impl AlkashEngine {
         match self.register_material_texture(width, height, pixels) {
             Ok(index) => Some(index),
             Err(e) => {
-                eprintln!("[ENGINE] WARNING: create_texture_rgba({}x{}) failed: {:?}", width, height, e);
+                eprintln!(
+                    "[ENGINE] WARNING: create_texture_rgba({}x{}) failed: {:?}",
+                    width, height, e
+                );
                 None
             }
         }
@@ -501,7 +665,14 @@ impl AlkashEngine {
     /// текстур (см. `AltexFile::textures`), поэтому индекс текстуры
     /// внутри файла обязателен, иначе разные текстуры одного файла
     /// схлопнулись бы в один и тот же кэшированный SRV.
-    fn load_or_get_texture_srv(&mut self, altex_path: &str, albedo_map_index: u32, width: u32, height: u32, pixels: &[u8]) -> Result<u32> {
+    fn load_or_get_texture_srv(
+        &mut self,
+        altex_path: &str,
+        albedo_map_index: u32,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<u32> {
         let cache_key = format!("{}#{}", altex_path, albedo_map_index);
         if let Some(&index) = self.texture_cache.get(&cache_key) {
             return Ok(index);
@@ -520,7 +691,13 @@ impl AlkashEngine {
     /// `self`), поэтому одновременное заимствование `&AltexFile` и
     /// `&mut self` (для `self.load_or_get_texture_srv` внутри) не
     /// конфликтует с borrow checker'ом.
-    fn load_altex_map_srv(&mut self, altex: &crate::altex_format::AltexFile, altex_path: &str, map_index: u32, map_kind: &str) -> Option<u32> {
+    fn load_altex_map_srv(
+        &mut self,
+        altex: &crate::altex_format::AltexFile,
+        altex_path: &str,
+        map_index: u32,
+        map_kind: &str,
+    ) -> Option<u32> {
         // Ссылка на общую текстуру (см. `AltexFile::add_extern_texture`) —
         // кэш по пути ВНЕШНЕГО файла, поэтому тысячи кусков мира с одним
         // материалом делят один SRV, а файл текстуры читается один раз.
@@ -557,7 +734,13 @@ impl AlkashEngine {
             return None;
         }
         let pixels = &altex.texture_data[tex_start..tex_end];
-        match self.load_or_get_texture_srv(altex_path, map_index, texture.width, texture.height, pixels) {
+        match self.load_or_get_texture_srv(
+            altex_path,
+            map_index,
+            texture.width,
+            texture.height,
+            pixels,
+        ) {
             Ok(srv_index) => Some(srv_index),
             Err(e) => {
                 eprintln!(

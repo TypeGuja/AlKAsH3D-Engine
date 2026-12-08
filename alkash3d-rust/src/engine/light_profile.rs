@@ -54,21 +54,30 @@ impl LightProfile {
     /// Из текста файла IES (LM-63, фотометрия типа C): плоскости усредняются.
     pub fn from_ies(text: &str) -> Result<Self, String> {
         let tilt = text.find("TILT=").ok_or("IES: нет строки TILT")?;
-        let line_end = text[tilt..].find('\n').map(|n| tilt + n).ok_or("IES: файл обрывается после TILT")?;
+        let line_end = text[tilt..]
+            .find('\n')
+            .map(|n| tilt + n)
+            .ok_or("IES: файл обрывается после TILT")?;
         if text[tilt + 5..line_end].trim() != "NONE" {
             return Err("IES: поддерживается только TILT=NONE".into());
         }
         let numbers = text[line_end..]
             .split(|c: char| c.is_whitespace() || c == ',')
             .filter(|s| !s.is_empty())
-            .map(|s| s.parse::<f32>().map_err(|_| format!("IES: не число: {}", s)))
+            .map(|s| {
+                s.parse::<f32>()
+                    .map_err(|_| format!("IES: не число: {}", s))
+            })
             .collect::<Result<Vec<f32>, String>>()?;
         if numbers.len() < 13 {
             return Err("IES: мало чисел в заголовке".into());
         }
         let (vertical, horizontal) = (numbers[3] as usize, numbers[4] as usize);
         if numbers[5] != 1.0 {
-            return Err(format!("IES: поддерживается только фотометрия типа C, в файле {}", numbers[5]));
+            return Err(format!(
+                "IES: поддерживается только фотометрия типа C, в файле {}",
+                numbers[5]
+            ));
         }
         if vertical == 0 || horizontal == 0 {
             return Err("IES: нет углов".into());
@@ -82,7 +91,15 @@ impl LightProfile {
         let points: Vec<(f32, f32)> = angles
             .iter()
             .enumerate()
-            .map(|(v, &a)| (a, (0..horizontal).map(|h| candela[h * vertical + v]).sum::<f32>() / horizontal as f32))
+            .map(|(v, &a)| {
+                (
+                    a,
+                    (0..horizontal)
+                        .map(|h| candela[h * vertical + v])
+                        .sum::<f32>()
+                        / horizontal as f32,
+                )
+            })
             .collect();
         Self::from_points(&points)
     }
@@ -135,7 +152,10 @@ mod tests {
     #[test]
     fn from_ies_rejects_other_photometry_and_tilt() {
         assert!(LightProfile::from_ies("TILT=INCLUDE\n1 2 3").is_err());
-        assert!(LightProfile::from_ies("TILT=NONE\n1 1000 1 1 1 2 2 0 0 0\n1 1 100\n0\n0\n100\n").is_err());
+        assert!(
+            LightProfile::from_ies("TILT=NONE\n1 1000 1 1 1 2 2 0 0 0\n1 1 100\n0\n0\n100\n")
+                .is_err()
+        );
     }
 
     #[test]

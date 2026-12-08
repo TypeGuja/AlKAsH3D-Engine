@@ -7,12 +7,12 @@
 //! монолита `impl AlkashEngine` на подсистемы). Перенос дословный, тела
 //! методов не менялись.
 
+use super::AlkashEngine;
+use crate::buffer::Buffer;
+use crate::shader::ShaderBlob;
+use crate::STATE;
 use windows::core::*;
 use windows::Win32::Foundation::*;
-use crate::STATE;
-use crate::shader::ShaderBlob;
-use crate::buffer::Buffer;
-use super::AlkashEngine;
 
 impl AlkashEngine {
     /// Создаёт SRV основного depth-таргета (`renderer.depth_stencil`) — см.
@@ -22,7 +22,9 @@ impl AlkashEngine {
     /// depth-таргет живёт внутри `Renderer`, а не отдельно).
     pub(super) fn create_depth_srv_resources(&mut self) -> Result<()> {
         let renderer = self.renderer.as_ref().ok_or_else(|| {
-            eprintln!("[ENGINE] ERROR: create_depth_srv_resources() called before renderer initialized");
+            eprintln!(
+                "[ENGINE] ERROR: create_depth_srv_resources() called before renderer initialized"
+            );
             Error::from_hresult(HRESULT(1))
         })?;
 
@@ -76,13 +78,24 @@ impl AlkashEngine {
         // вместо дублирования всего raymarch-алгоритма в двух копиях. Выбор
         // делается через `#ifdef MSAA` в shaders/volumetric_ps.hlsl; `#line 1`
         // сохраняет номера строк в ошибках такими же, как в .hlsl-файле.
-        let msaa_define = if self.msaa_samples > 1 { "#define MSAA 1\n#line 1\n" } else { "" };
-        let ps_source = format!("{}{}", msaa_define, include_str!("shaders/volumetric_ps.hlsl"));
+        let msaa_define = if self.msaa_samples > 1 {
+            "#define MSAA 1\n#line 1\n"
+        } else {
+            ""
+        };
+        let ps_source = format!(
+            "{}{}",
+            msaa_define,
+            include_str!("shaders/volumetric_ps.hlsl")
+        );
 
         self.volumetric_vs = Some(ShaderBlob::compile(vs_source, "vs_5_0", "main")?);
         self.volumetric_ps = Some(ShaderBlob::compile(&ps_source, "ps_5_0", "main")?);
 
-        println!("[ENGINE] ✓ Volumetric shaders compiled (screen-space raymarch, {} шагов, MSAA={}x)", 24, self.msaa_samples);
+        println!(
+            "[ENGINE] ✓ Volumetric shaders compiled (screen-space raymarch, {} шагов, MSAA={}x)",
+            24, self.msaa_samples
+        );
         Ok(())
     }
 
@@ -187,7 +200,10 @@ impl AlkashEngine {
                         err.GetBufferPointer() as *const u8,
                         err.GetBufferSize(),
                     );
-                    eprintln!("Volumetric root signature error: {}", String::from_utf8_lossy(err_data));
+                    eprintln!(
+                        "Volumetric root signature error: {}",
+                        String::from_utf8_lossy(err_data)
+                    );
                 }
                 return Err(Error::from_hresult(HRESULT::from(hr)));
             }
@@ -213,7 +229,9 @@ impl AlkashEngine {
     pub(super) fn create_volumetric_pipeline_state(&mut self) -> Result<()> {
         use windows::Win32::Foundation::{FALSE, TRUE};
         use windows::Win32::Graphics::Direct3D12::*;
-        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+        };
 
         let vs = self.volumetric_vs.as_ref().unwrap();
         let ps = self.volumetric_ps.as_ref().unwrap();
@@ -297,9 +315,21 @@ impl AlkashEngine {
             IBStripCutValue: D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
             PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
             NumRenderTargets: 1,
-            RTVFormats: [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN],
+            RTVFormats: [
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+            ],
             DSVFormat: DXGI_FORMAT_UNKNOWN,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             NodeMask: 0,
             CachedPSO: D3D12_CACHED_PIPELINE_STATE::default(),
             Flags: D3D12_PIPELINE_STATE_FLAG_NONE,
@@ -344,7 +374,12 @@ impl AlkashEngine {
         // render.rs): volumetric-таргет — одноимпловый обычный render
         // target, как и раньше; этот вызов не связан с MSAA основного
         // цветового прохода.
-        let texture = crate::render::RenderTexture::create_hdr_target(vol_width, vol_height, 1, windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_RENDER_TARGET)?;
+        let texture = crate::render::RenderTexture::create_hdr_target(
+            vol_width,
+            vol_height,
+            1,
+            windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_RENDER_TARGET,
+        )?;
 
         let rtv_heap = crate::heap::DescriptorHeap::create_rtv_heap(1)?;
         let srv_heap = crate::heap::DescriptorHeap::create_cbv_srv_uav_heap(3)?;
@@ -365,7 +400,9 @@ impl AlkashEngine {
         let dst0 = crate::heap::DescriptorHeap::get_cpu_handle(&srv_heap, 0, cbv_srv_uav_size);
         let dst1 = crate::heap::DescriptorHeap::get_cpu_handle(&srv_heap, 1, cbv_srv_uav_size);
         let renderer = self.renderer.as_ref().ok_or_else(|| {
-            eprintln!("[ENGINE] ERROR: create_volumetric_resources() called before renderer initialized");
+            eprintln!(
+                "[ENGINE] ERROR: create_volumetric_resources() called before renderer initialized"
+            );
             Error::from_hresult(HRESULT(1))
         })?;
         renderer.depth_stencil.create_depth_srv(dst0)?;
@@ -379,7 +416,8 @@ impl AlkashEngine {
         let srv2_gpu = crate::heap::DescriptorHeap::get_gpu_handle(&srv_heap, 2, cbv_srv_uav_size);
         texture.create_srv(srv2_cpu)?;
 
-        let raymarch_gpu = crate::heap::DescriptorHeap::get_gpu_handle(&srv_heap, 0, cbv_srv_uav_size);
+        let raymarch_gpu =
+            crate::heap::DescriptorHeap::get_gpu_handle(&srv_heap, 0, cbv_srv_uav_size);
 
         self.volumetric_texture = Some(texture);
         self.volumetric_rtv = rtv;
@@ -417,14 +455,20 @@ impl AlkashEngine {
             state.cbv_srv_uav_descriptor_size
         };
         let renderer = self.renderer.as_ref().ok_or_else(|| {
-            eprintln!("[ENGINE] ERROR: create_volumetric_final_srv() called before renderer initialized");
+            eprintln!(
+                "[ENGINE] ERROR: create_volumetric_final_srv() called before renderer initialized"
+            );
             Error::from_hresult(HRESULT(1))
         })?;
         let texture = self.volumetric_texture.as_ref().ok_or_else(|| {
             eprintln!("[ENGINE] ERROR: create_volumetric_final_srv() called before volumetric_texture created");
             Error::from_hresult(HRESULT(1))
         })?;
-        let dst = crate::heap::DescriptorHeap::get_cpu_handle(&renderer.srv_uav_heap, 2, cbv_srv_uav_size);
+        let dst = crate::heap::DescriptorHeap::get_cpu_handle(
+            &renderer.srv_uav_heap,
+            2,
+            cbv_srv_uav_size,
+        );
         texture.create_srv(dst)?;
         Ok(())
     }

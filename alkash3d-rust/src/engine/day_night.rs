@@ -9,8 +9,8 @@
 //! объявленное в родительском модуле `engine`).
 
 use super::AlkashEngine;
-use crate::plugin::GPULight;
 use crate::math::Vec3;
+use crate::plugin::GPULight;
 
 /// ДОБАВЛЕНО (Фаза 7 плана по реализму/фонарям — день/ночь и мерцание):
 /// то подмножество полей `alfar_format::IndividualLight`, которое
@@ -101,9 +101,12 @@ impl AlkashEngine {
         self.time_of_day = (self.time_of_day + self.day_night_speed * dt).rem_euclid(24.0);
 
         let sun = Self::compute_sun_state(self.time_of_day);
-        self.transform_constants.light_dir = [sun.direction.x, sun.direction.y, sun.direction.z, 0.0];
-        self.transform_constants.light_color = [sun.color[0], sun.color[1], sun.color[2], sun.intensity];
-        self.transform_constants.ambient_color = [sun.ambient[0], sun.ambient[1], sun.ambient[2], 1.0];
+        self.transform_constants.light_dir =
+            [sun.direction.x, sun.direction.y, sun.direction.z, 0.0];
+        self.transform_constants.light_color =
+            [sun.color[0], sun.color[1], sun.color[2], sun.intensity];
+        self.transform_constants.ambient_color =
+            [sun.ambient[0], sun.ambient[1], sun.ambient[2], 1.0];
 
         if self.managed_lights.is_empty() {
             return;
@@ -127,9 +130,24 @@ impl AlkashEngine {
             managed.sent_intensity = intensity;
 
             let gpu_light = GPULight {
-                position: [managed.position[0], managed.position[1], managed.position[2], managed.light_type],
-                color: [managed.color[0], managed.color[1], managed.color[2], intensity],
-                direction: [managed.direction[0], managed.direction[1], managed.direction[2], managed.range],
+                position: [
+                    managed.position[0],
+                    managed.position[1],
+                    managed.position[2],
+                    managed.light_type,
+                ],
+                color: [
+                    managed.color[0],
+                    managed.color[1],
+                    managed.color[2],
+                    intensity,
+                ],
+                direction: [
+                    managed.direction[0],
+                    managed.direction[1],
+                    managed.direction[2],
+                    managed.range,
+                ],
                 params: managed.params,
             };
 
@@ -180,11 +198,7 @@ impl AlkashEngine {
 
         let azimuth = day_t * std::f32::consts::PI;
 
-        let sun_pos_dir = Vec3::new(
-            -azimuth.cos(),
-            elevation_angle.sin(),
-            0.3,
-        ).normalize();
+        let sun_pos_dir = Vec3::new(-azimuth.cos(), elevation_angle.sin(), 0.3).normalize();
         let direction = -sun_pos_dir;
 
         let horizon_color = Vec3::new(1.0, 0.45, 0.15);

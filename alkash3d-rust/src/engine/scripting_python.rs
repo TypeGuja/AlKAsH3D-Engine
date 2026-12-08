@@ -25,8 +25,8 @@
 // сам отвечает за пересоздание своего состояния, никакого "умного" сохранения
 // переменных между перезагрузками не делается).
 
-use rustpython_vm::{self as pvm, PyObjectRef, Interpreter};
 use rustpython_vm::function::FuncArgs;
+use rustpython_vm::{self as pvm, Interpreter, PyObjectRef};
 use std::time::SystemTime;
 
 // ДОБАВЛЕНО (оптимизация — жалоба пользователя на лаги/периодические
@@ -134,24 +134,29 @@ impl PythonScriptRuntime {
         let source = match std::fs::read_to_string(&self.source_path) {
             Ok(s) => s,
             Err(e) => {
-                self.load_error = Some(format!("не удалось прочитать '{}': {}", self.source_path, e));
+                self.load_error = Some(format!(
+                    "не удалось прочитать '{}': {}",
+                    self.source_path, e
+                ));
                 self.globals_dict = None;
                 return;
             }
         };
 
-        let outcome: Result<(PyObjectRef, bool, bool), String> = with_interp(|interp| interp.enter(|vm| {
-            let scope = vm.new_scope_with_builtins();
-            let code_obj = vm
-                .compile(&source, pvm::compiler::Mode::Exec, self.source_path.clone())
-                .map_err(|e| format!("{:?}", e))?;
-            vm.run_code_obj(code_obj, scope.clone())
-                .map_err(|e| format_py_exception(vm, &e))?;
+        let outcome: Result<(PyObjectRef, bool, bool), String> = with_interp(|interp| {
+            interp.enter(|vm| {
+                let scope = vm.new_scope_with_builtins();
+                let code_obj = vm
+                    .compile(&source, pvm::compiler::Mode::Exec, self.source_path.clone())
+                    .map_err(|e| format!("{:?}", e))?;
+                vm.run_code_obj(code_obj, scope.clone())
+                    .map_err(|e| format_py_exception(vm, &e))?;
 
-            let has_update = scope.globals.get_item("update", vm).is_ok();
-            let has_on_event = scope.globals.get_item("on_event", vm).is_ok();
-            Ok((scope.globals.into(), has_update, has_on_event))
-        }));
+                let has_update = scope.globals.get_item("update", vm).is_ok();
+                let has_on_event = scope.globals.get_item("on_event", vm).is_ok();
+                Ok((scope.globals.into(), has_update, has_on_event))
+            })
+        });
 
         match outcome {
             Ok((globals, has_update, has_on_event)) => {
@@ -162,7 +167,10 @@ impl PythonScriptRuntime {
                 self.last_mtime = self.file_mtime();
             }
             Err(e) => {
-                eprintln!("[python-script] ошибка загрузки '{}': {}", self.source_path, e);
+                eprintln!(
+                    "[python-script] ошибка загрузки '{}': {}",
+                    self.source_path, e
+                );
                 self.load_error = Some(e);
                 self.globals_dict = None;
             }
@@ -210,42 +218,69 @@ impl PythonScriptRuntime {
             return None;
         };
 
-        let result: Result<Option<[f32; 3]>, String> = with_interp(|interp| interp.enter(|vm| {
-            let dict = globals.downcast::<pvm::builtins::PyDict>().map_err(|_| "globals не dict".to_string())?;
-            let func = dict.get_item("update", vm).map_err(|e| format_py_exception(vm, &e))?;
+        let result: Result<Option<[f32; 3]>, String> = with_interp(|interp| {
+            interp.enter(|vm| {
+                let dict = globals
+                    .downcast::<pvm::builtins::PyDict>()
+                    .map_err(|_| "globals не dict".to_string())?;
+                let func = dict
+                    .get_item("update", vm)
+                    .map_err(|e| format_py_exception(vm, &e))?;
 
-            let args = FuncArgs::from(vec![
-                vm.ctx.new_float(dt as f64).into(),
-                vm.ctx.new_float(position[0] as f64).into(),
-                vm.ctx.new_float(position[1] as f64).into(),
-                vm.ctx.new_float(position[2] as f64).into(),
-                vm.ctx.new_float(rotation[0] as f64).into(),
-                vm.ctx.new_float(rotation[1] as f64).into(),
-                vm.ctx.new_float(rotation[2] as f64).into(),
-            ]);
+                let args = FuncArgs::from(vec![
+                    vm.ctx.new_float(dt as f64).into(),
+                    vm.ctx.new_float(position[0] as f64).into(),
+                    vm.ctx.new_float(position[1] as f64).into(),
+                    vm.ctx.new_float(position[2] as f64).into(),
+                    vm.ctx.new_float(rotation[0] as f64).into(),
+                    vm.ctx.new_float(rotation[1] as f64).into(),
+                    vm.ctx.new_float(rotation[2] as f64).into(),
+                ]);
 
-            let result = func.call(args, vm).map_err(|e| format_py_exception(vm, &e))?;
-            let tuple = result
-                .downcast::<pvm::builtins::PyTuple>()
-                .map_err(|_| "update() должна вернуть кортеж (x,y,z,changed)".to_string())?;
-            let items = tuple.as_slice();
-            if items.len() != 4 {
-                return Err(format!("update() вернула кортеж длины {}, ожидалось 4", items.len()));
-            }
-            let changed: bool = items[3].clone().try_into_value::<i64>(vm).map_err(|e| format_py_exception(vm, &e))? != 0;
-            if !changed {
-                return Ok(None);
-            }
-            let x: f64 = items[0].clone().try_into_value(vm).map_err(|e| format_py_exception(vm, &e))?;
-            let y: f64 = items[1].clone().try_into_value(vm).map_err(|e| format_py_exception(vm, &e))?;
-            let z: f64 = items[2].clone().try_into_value(vm).map_err(|e| format_py_exception(vm, &e))?;
-            Ok(Some([x as f32, y as f32, z as f32]))
-        }));
+                let result = func
+                    .call(args, vm)
+                    .map_err(|e| format_py_exception(vm, &e))?;
+                let tuple = result
+                    .downcast::<pvm::builtins::PyTuple>()
+                    .map_err(|_| "update() должна вернуть кортеж (x,y,z,changed)".to_string())?;
+                let items = tuple.as_slice();
+                if items.len() != 4 {
+                    return Err(format!(
+                        "update() вернула кортеж длины {}, ожидалось 4",
+                        items.len()
+                    ));
+                }
+                let changed: bool = items[3]
+                    .clone()
+                    .try_into_value::<i64>(vm)
+                    .map_err(|e| format_py_exception(vm, &e))?
+                    != 0;
+                if !changed {
+                    return Ok(None);
+                }
+                let x: f64 = items[0]
+                    .clone()
+                    .try_into_value(vm)
+                    .map_err(|e| format_py_exception(vm, &e))?;
+                let y: f64 = items[1]
+                    .clone()
+                    .try_into_value(vm)
+                    .map_err(|e| format_py_exception(vm, &e))?;
+                let z: f64 = items[2]
+                    .clone()
+                    .try_into_value(vm)
+                    .map_err(|e| format_py_exception(vm, &e))?;
+                Ok(Some([x as f32, y as f32, z as f32]))
+            })
+        });
 
         match result {
             Ok(pos) => pos,
             Err(e) => {
-                eprintln!("[python-script] ошибка в update() ('{}'): {}", self.source_path, e);
+                eprintln!(
+                    "[python-script] ошибка в update() ('{}'): {}",
+                    self.source_path, e
+                );
                 self.load_error = Some(e);
                 None
             }
@@ -263,23 +298,33 @@ impl PythonScriptRuntime {
             return;
         };
 
-        let result: Result<(), String> = with_interp(|interp| interp.enter(|vm| {
-            let dict = globals.downcast::<pvm::builtins::PyDict>().map_err(|_| "globals не dict".to_string())?;
-            let func = dict.get_item("on_event", vm).map_err(|e| format_py_exception(vm, &e))?;
+        let result: Result<(), String> = with_interp(|interp| {
+            interp.enter(|vm| {
+                let dict = globals
+                    .downcast::<pvm::builtins::PyDict>()
+                    .map_err(|_| "globals не dict".to_string())?;
+                let func = dict
+                    .get_item("on_event", vm)
+                    .map_err(|e| format_py_exception(vm, &e))?;
 
-            let args = FuncArgs::from(vec![
-                vm.ctx.new_int(event_type).into(),
-                vm.ctx.new_float(data[0] as f64).into(),
-                vm.ctx.new_float(data[1] as f64).into(),
-                vm.ctx.new_float(data[2] as f64).into(),
-                vm.ctx.new_float(data[3] as f64).into(),
-            ]);
-            func.call(args, vm).map_err(|e| format_py_exception(vm, &e))?;
-            Ok(())
-        }));
+                let args = FuncArgs::from(vec![
+                    vm.ctx.new_int(event_type).into(),
+                    vm.ctx.new_float(data[0] as f64).into(),
+                    vm.ctx.new_float(data[1] as f64).into(),
+                    vm.ctx.new_float(data[2] as f64).into(),
+                    vm.ctx.new_float(data[3] as f64).into(),
+                ]);
+                func.call(args, vm)
+                    .map_err(|e| format_py_exception(vm, &e))?;
+                Ok(())
+            })
+        });
 
         if let Err(e) = result {
-            eprintln!("[python-script] ошибка в on_event() ('{}'): {}", self.source_path, e);
+            eprintln!(
+                "[python-script] ошибка в on_event() ('{}'): {}",
+                self.source_path, e
+            );
             self.load_error = Some(e);
         }
     }
@@ -289,7 +334,10 @@ impl PythonScriptRuntime {
 /// (`PyBaseException`, без текста) — rustpython-vm умеет достать
 /// человеко-читаемое сообщение только через `vm.enter()`-контекст, что и
 /// делает эта функция единообразно во всех местах выше.
-fn format_py_exception(vm: &pvm::VirtualMachine, exc: &pvm::builtins::PyBaseExceptionRef) -> String {
+fn format_py_exception(
+    vm: &pvm::VirtualMachine,
+    exc: &pvm::builtins::PyBaseExceptionRef,
+) -> String {
     let mut s = String::new();
     if vm.write_exception(&mut s, exc).is_err() {
         return "не удалось отформатировать исключение Python".to_string();

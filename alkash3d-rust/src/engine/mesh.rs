@@ -9,9 +9,9 @@
 //! демка). Перенос дословный — ни одна из структур этого файла не зависит от
 //! `AlkashEngine`, поэтому это чистое перемещение кода без изменения логики.
 
-use windows::core::*;
-use crate::*;
 use crate::math::{Mat4, Vec3};
+use crate::*;
+use windows::core::*;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -41,7 +41,18 @@ impl Vertex {
         Self::with_normal(x, y, z, 0.0, 0.0, 1.0, r, g, b, a)
     }
 
-    pub fn with_normal(x: f32, y: f32, z: f32, nx: f32, ny: f32, nz: f32, r: f32, g: f32, b: f32, a: f32) -> Self {
+    pub fn with_normal(
+        x: f32,
+        y: f32,
+        z: f32,
+        nx: f32,
+        ny: f32,
+        nz: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+    ) -> Self {
         Self::with_normal_uv(x, y, z, nx, ny, nz, r, g, b, a, 0.0, 0.0)
     }
 
@@ -59,7 +70,20 @@ impl Vertex {
     /// None` → шейдер использует геометрическую нормаль напрямую), поэтому
     /// приблизительность этого дефолта безвредна — тот же принцип, что и у
     /// UV=(0,0) для меша без albedo-текстуры.
-    pub fn with_normal_uv(x: f32, y: f32, z: f32, nx: f32, ny: f32, nz: f32, r: f32, g: f32, b: f32, a: f32, u: f32, v: f32) -> Self {
+    pub fn with_normal_uv(
+        x: f32,
+        y: f32,
+        z: f32,
+        nx: f32,
+        ny: f32,
+        nz: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+        u: f32,
+        v: f32,
+    ) -> Self {
         let tangent = Self::default_tangent_for_normal([nx, ny, nz]);
         Self {
             position: [x, y, z, 1.0],
@@ -75,7 +99,21 @@ impl Vertex {
     /// `altex_vertex_to_engine_vertex`), у которой честный tangent уже
     /// запечён при экспорте (перпендикулярен UV-развёртке, а не выбран
     /// произвольно, как в `default_tangent_for_normal`).
-    pub fn with_normal_uv_tangent(x: f32, y: f32, z: f32, nx: f32, ny: f32, nz: f32, r: f32, g: f32, b: f32, a: f32, u: f32, v: f32, tangent: [f32; 4]) -> Self {
+    pub fn with_normal_uv_tangent(
+        x: f32,
+        y: f32,
+        z: f32,
+        nx: f32,
+        ny: f32,
+        nz: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+        u: f32,
+        v: f32,
+        tangent: [f32; 4],
+    ) -> Self {
         Self {
             position: [x, y, z, 1.0],
             normal: [nx, ny, nz],
@@ -96,7 +134,11 @@ impl Vertex {
     /// нулевой вектор).
     fn default_tangent_for_normal(normal: [f32; 3]) -> [f32; 4] {
         let n = normal;
-        let up = if n[1].abs() < 0.99 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+        let up = if n[1].abs() < 0.99 {
+            [0.0, 1.0, 0.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
         let t = [
             up[1] * n[2] - up[2] * n[1],
             up[2] * n[0] - up[0] * n[2],
@@ -107,6 +149,7 @@ impl Vertex {
     }
 }
 
+#[derive(Clone)]
 pub struct Mesh {
     pub vertex_buffer: Buffer,
     pub vertex_count: u32,
@@ -285,8 +328,12 @@ impl Mesh {
             for v in vertices {
                 for axis in 0..3 {
                     let p = v.position[axis];
-                    if p < min[axis] { min[axis] = p; }
-                    if p > max[axis] { max[axis] = p; }
+                    if p < min[axis] {
+                        min[axis] = p;
+                    }
+                    if p > max[axis] {
+                        max[axis] = p;
+                    }
                 }
             }
             let center = [
@@ -300,7 +347,9 @@ impl Mesh {
                 let dy = v.position[1] - center[1];
                 let dz = v.position[2] - center[2];
                 let d_sq = dx * dx + dy * dy + dz * dz;
-                if d_sq > radius_sq { radius_sq = d_sq; }
+                if d_sq > radius_sq {
+                    radius_sq = d_sq;
+                }
             }
             (center, radius_sq.sqrt())
         };
@@ -347,9 +396,15 @@ impl Mesh {
         }
         unsafe {
             let mut mapped = std::ptr::null_mut();
-            self.vertex_buffer.resource.Map(0, None, Some(&mut mapped))?;
+            self.vertex_buffer
+                .resource
+                .Map(0, None, Some(&mut mapped))?;
             if !mapped.is_null() {
-                std::ptr::copy_nonoverlapping(vertices.as_ptr() as *const u8, mapped as *mut u8, bytes);
+                std::ptr::copy_nonoverlapping(
+                    vertices.as_ptr() as *const u8,
+                    mapped as *mut u8,
+                    bytes,
+                );
             }
             self.vertex_buffer.resource.Unmap(0, None);
         }
@@ -360,6 +415,48 @@ impl Mesh {
         let mut mesh = Self::from_vertices(vertices)?;
         mesh.index_buffer = Some(Buffer::create_index_buffer(indices)?);
         mesh.index_count = indices.len() as u32;
+        Ok(mesh)
+    }
+
+    /// Soft camera-facing radial billboard for low-cost smoke and dust puffs.
+    /// The caller rotates it toward the camera, so a crossed second plane
+    /// only adds transparent overdraw. Alpha retains the center opacity that
+    /// two overlapping planes previously produced.
+    pub fn smoke_puff() -> Result<Self> {
+        const SEGMENTS: usize = 16;
+        let mut vertices = Vec::with_capacity(1 + 2 * SEGMENTS);
+        let mut indices = Vec::with_capacity(SEGMENTS * 9);
+        vertices.push(Vertex::with_normal(
+            0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            1.0, 1.0, 1.0, 1.0 - (1.0_f32 - 0.22).powi(2),
+        ));
+        for (radius, alpha) in [
+            (0.38_f32, 1.0 - (1.0_f32 - 0.16).powi(2)),
+            (1.0_f32, 0.0_f32),
+        ] {
+            for segment in 0..SEGMENTS {
+                let angle = std::f32::consts::TAU * segment as f32 / SEGMENTS as f32;
+                vertices.push(Vertex::with_normal(
+                    radius * angle.cos(), radius * angle.sin(), 0.0,
+                    0.0, 0.0, 1.0, 1.0, 1.0, 1.0, alpha,
+                ));
+            }
+        }
+        let inner = 1_u32;
+        let outer = inner + SEGMENTS as u32;
+        for segment in 0..SEGMENTS as u32 {
+            let next = (segment + 1) % SEGMENTS as u32;
+            indices.extend_from_slice(&[0, inner + segment, inner + next]);
+            indices.extend_from_slice(&[
+                inner + segment, outer + segment, outer + next,
+                inner + segment, outer + next, inner + next,
+            ]);
+        }
+        let mut mesh = Self::from_vertices_and_indices(&vertices, &indices)?;
+        mesh.blend = true;
+        mesh.unlit = true;
+        mesh.shadow_only = false;
+        mesh.moving = true;
         Ok(mesh)
     }
 
@@ -396,38 +493,34 @@ impl Mesh {
 
         let vertices = [
             Vertex::with_normal(-half, -half, half, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0),
-            Vertex::with_normal( half, -half, half, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0),
-            Vertex::with_normal(-half,  half, half, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0),
-            Vertex::with_normal( half,  half, half, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0),
+            Vertex::with_normal(half, -half, half, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0),
+            Vertex::with_normal(-half, half, half, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0),
+            Vertex::with_normal(half, half, half, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0),
             Vertex::with_normal(-half, -half, -half, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0),
-            Vertex::with_normal( half, -half, -half, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0),
-            Vertex::with_normal(-half,  half, -half, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0),
-            Vertex::with_normal( half,  half, -half, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0),
-            Vertex::with_normal(-half,  half, -half, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0),
-            Vertex::with_normal( half,  half, -half, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0),
-            Vertex::with_normal(-half,  half,  half, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0),
-            Vertex::with_normal( half,  half,  half, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0),
+            Vertex::with_normal(half, -half, -half, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0),
+            Vertex::with_normal(-half, half, -half, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0),
+            Vertex::with_normal(half, half, -half, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0),
+            Vertex::with_normal(-half, half, -half, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0),
+            Vertex::with_normal(half, half, -half, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0),
+            Vertex::with_normal(-half, half, half, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0),
+            Vertex::with_normal(half, half, half, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0),
             Vertex::with_normal(-half, -half, -half, 0.0, -1.0, 0.0, 1.0, 1.0, 0.0, 1.0),
-            Vertex::with_normal( half, -half, -half, 0.0, -1.0, 0.0, 1.0, 1.0, 0.0, 1.0),
-            Vertex::with_normal(-half, -half,  half, 0.0, -1.0, 0.0, 1.0, 1.0, 0.0, 1.0),
-            Vertex::with_normal( half, -half,  half, 0.0, -1.0, 0.0, 1.0, 1.0, 0.0, 1.0),
-            Vertex::with_normal( half, -half, -half, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0),
-            Vertex::with_normal( half,  half, -half, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0),
-            Vertex::with_normal( half, -half,  half, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0),
-            Vertex::with_normal( half,  half,  half, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0),
+            Vertex::with_normal(half, -half, -half, 0.0, -1.0, 0.0, 1.0, 1.0, 0.0, 1.0),
+            Vertex::with_normal(-half, -half, half, 0.0, -1.0, 0.0, 1.0, 1.0, 0.0, 1.0),
+            Vertex::with_normal(half, -half, half, 0.0, -1.0, 0.0, 1.0, 1.0, 0.0, 1.0),
+            Vertex::with_normal(half, -half, -half, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0),
+            Vertex::with_normal(half, half, -half, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0),
+            Vertex::with_normal(half, -half, half, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0),
+            Vertex::with_normal(half, half, half, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0),
             Vertex::with_normal(-half, -half, -half, -1.0, 0.0, 0.0, 1.0, 0.5, 0.0, 1.0),
-            Vertex::with_normal(-half,  half, -half, -1.0, 0.0, 0.0, 1.0, 0.5, 0.0, 1.0),
-            Vertex::with_normal(-half, -half,  half, -1.0, 0.0, 0.0, 1.0, 0.5, 0.0, 1.0),
-            Vertex::with_normal(-half,  half,  half, -1.0, 0.0, 0.0, 1.0, 0.5, 0.0, 1.0),
+            Vertex::with_normal(-half, half, -half, -1.0, 0.0, 0.0, 1.0, 0.5, 0.0, 1.0),
+            Vertex::with_normal(-half, -half, half, -1.0, 0.0, 0.0, 1.0, 0.5, 0.0, 1.0),
+            Vertex::with_normal(-half, half, half, -1.0, 0.0, 0.0, 1.0, 0.5, 0.0, 1.0),
         ];
 
         let indices = [
-            0,1,2, 1,3,2,
-            4,6,5, 5,6,7,
-            8,10,9, 9,10,11,
-            12,13,14, 13,15,14,
-            16,18,17, 17,18,19,
-            20,21,22, 21,23,22,
+            0, 1, 2, 1, 3, 2, 4, 6, 5, 5, 6, 7, 8, 10, 9, 9, 10, 11, 12, 13, 14, 13, 15, 14, 16,
+            18, 17, 17, 18, 19, 20, 21, 22, 21, 23, 22,
         ];
 
         Self::from_vertices_and_indices(&vertices, &indices)
@@ -469,9 +562,9 @@ impl Mesh {
         let half = size / 2.0;
         let vertices = [
             Vertex::with_normal_uv(-half, half, -half, 0.0, 1.0, 0.0, r, g, b, a, 0.0, 1.0),
-            Vertex::with_normal_uv( half, half, -half, 0.0, 1.0, 0.0, r, g, b, a, 1.0, 1.0),
-            Vertex::with_normal_uv(-half, half,  half, 0.0, 1.0, 0.0, r, g, b, a, 0.0, 0.0),
-            Vertex::with_normal_uv( half, half,  half, 0.0, 1.0, 0.0, r, g, b, a, 1.0, 0.0),
+            Vertex::with_normal_uv(half, half, -half, 0.0, 1.0, 0.0, r, g, b, a, 1.0, 1.0),
+            Vertex::with_normal_uv(-half, half, half, 0.0, 1.0, 0.0, r, g, b, a, 0.0, 0.0),
+            Vertex::with_normal_uv(half, half, half, 0.0, 1.0, 0.0, r, g, b, a, 1.0, 0.0),
         ];
         let indices = [0, 2, 1, 1, 2, 3];
         Self::from_vertices_and_indices(&vertices, &indices)
@@ -481,38 +574,34 @@ impl Mesh {
         let half = size / 2.0;
         let vertices = [
             Vertex::with_normal_uv(-half, -half, half, 0.0, 0.0, 1.0, r, g, b, a, 0.0, 1.0),
-            Vertex::with_normal_uv( half, -half, half, 0.0, 0.0, 1.0, r, g, b, a, 1.0, 1.0),
-            Vertex::with_normal_uv(-half,  half, half, 0.0, 0.0, 1.0, r, g, b, a, 0.0, 0.0),
-            Vertex::with_normal_uv( half,  half, half, 0.0, 0.0, 1.0, r, g, b, a, 1.0, 0.0),
+            Vertex::with_normal_uv(half, -half, half, 0.0, 0.0, 1.0, r, g, b, a, 1.0, 1.0),
+            Vertex::with_normal_uv(-half, half, half, 0.0, 0.0, 1.0, r, g, b, a, 0.0, 0.0),
+            Vertex::with_normal_uv(half, half, half, 0.0, 0.0, 1.0, r, g, b, a, 1.0, 0.0),
             Vertex::with_normal_uv(-half, -half, -half, 0.0, 0.0, -1.0, r, g, b, a, 0.0, 1.0),
-            Vertex::with_normal_uv( half, -half, -half, 0.0, 0.0, -1.0, r, g, b, a, 1.0, 1.0),
-            Vertex::with_normal_uv(-half,  half, -half, 0.0, 0.0, -1.0, r, g, b, a, 0.0, 0.0),
-            Vertex::with_normal_uv( half,  half, -half, 0.0, 0.0, -1.0, r, g, b, a, 1.0, 0.0),
-            Vertex::with_normal_uv(-half,  half, -half, 0.0, 1.0, 0.0, r, g, b, a, 0.0, 1.0),
-            Vertex::with_normal_uv( half,  half, -half, 0.0, 1.0, 0.0, r, g, b, a, 1.0, 1.0),
-            Vertex::with_normal_uv(-half,  half,  half, 0.0, 1.0, 0.0, r, g, b, a, 0.0, 0.0),
-            Vertex::with_normal_uv( half,  half,  half, 0.0, 1.0, 0.0, r, g, b, a, 1.0, 0.0),
+            Vertex::with_normal_uv(half, -half, -half, 0.0, 0.0, -1.0, r, g, b, a, 1.0, 1.0),
+            Vertex::with_normal_uv(-half, half, -half, 0.0, 0.0, -1.0, r, g, b, a, 0.0, 0.0),
+            Vertex::with_normal_uv(half, half, -half, 0.0, 0.0, -1.0, r, g, b, a, 1.0, 0.0),
+            Vertex::with_normal_uv(-half, half, -half, 0.0, 1.0, 0.0, r, g, b, a, 0.0, 1.0),
+            Vertex::with_normal_uv(half, half, -half, 0.0, 1.0, 0.0, r, g, b, a, 1.0, 1.0),
+            Vertex::with_normal_uv(-half, half, half, 0.0, 1.0, 0.0, r, g, b, a, 0.0, 0.0),
+            Vertex::with_normal_uv(half, half, half, 0.0, 1.0, 0.0, r, g, b, a, 1.0, 0.0),
             Vertex::with_normal_uv(-half, -half, -half, 0.0, -1.0, 0.0, r, g, b, a, 0.0, 1.0),
-            Vertex::with_normal_uv( half, -half, -half, 0.0, -1.0, 0.0, r, g, b, a, 1.0, 1.0),
-            Vertex::with_normal_uv(-half, -half,  half, 0.0, -1.0, 0.0, r, g, b, a, 0.0, 0.0),
-            Vertex::with_normal_uv( half, -half,  half, 0.0, -1.0, 0.0, r, g, b, a, 1.0, 0.0),
-            Vertex::with_normal_uv( half, -half, -half, 1.0, 0.0, 0.0, r, g, b, a, 0.0, 1.0),
-            Vertex::with_normal_uv( half,  half, -half, 1.0, 0.0, 0.0, r, g, b, a, 1.0, 1.0),
-            Vertex::with_normal_uv( half, -half,  half, 1.0, 0.0, 0.0, r, g, b, a, 0.0, 0.0),
-            Vertex::with_normal_uv( half,  half,  half, 1.0, 0.0, 0.0, r, g, b, a, 1.0, 0.0),
+            Vertex::with_normal_uv(half, -half, -half, 0.0, -1.0, 0.0, r, g, b, a, 1.0, 1.0),
+            Vertex::with_normal_uv(-half, -half, half, 0.0, -1.0, 0.0, r, g, b, a, 0.0, 0.0),
+            Vertex::with_normal_uv(half, -half, half, 0.0, -1.0, 0.0, r, g, b, a, 1.0, 0.0),
+            Vertex::with_normal_uv(half, -half, -half, 1.0, 0.0, 0.0, r, g, b, a, 0.0, 1.0),
+            Vertex::with_normal_uv(half, half, -half, 1.0, 0.0, 0.0, r, g, b, a, 1.0, 1.0),
+            Vertex::with_normal_uv(half, -half, half, 1.0, 0.0, 0.0, r, g, b, a, 0.0, 0.0),
+            Vertex::with_normal_uv(half, half, half, 1.0, 0.0, 0.0, r, g, b, a, 1.0, 0.0),
             Vertex::with_normal_uv(-half, -half, -half, -1.0, 0.0, 0.0, r, g, b, a, 0.0, 1.0),
-            Vertex::with_normal_uv(-half,  half, -half, -1.0, 0.0, 0.0, r, g, b, a, 1.0, 1.0),
-            Vertex::with_normal_uv(-half, -half,  half, -1.0, 0.0, 0.0, r, g, b, a, 0.0, 0.0),
-            Vertex::with_normal_uv(-half,  half,  half, -1.0, 0.0, 0.0, r, g, b, a, 1.0, 0.0),
+            Vertex::with_normal_uv(-half, half, -half, -1.0, 0.0, 0.0, r, g, b, a, 1.0, 1.0),
+            Vertex::with_normal_uv(-half, -half, half, -1.0, 0.0, 0.0, r, g, b, a, 0.0, 0.0),
+            Vertex::with_normal_uv(-half, half, half, -1.0, 0.0, 0.0, r, g, b, a, 1.0, 0.0),
         ];
 
         let indices = [
-            0,1,2, 1,3,2,
-            4,6,5, 5,6,7,
-            8,10,9, 9,10,11,
-            12,13,14, 13,15,14,
-            16,18,17, 17,18,19,
-            20,21,22, 21,23,22,
+            0, 1, 2, 1, 3, 2, 4, 6, 5, 5, 6, 7, 8, 10, 9, 9, 10, 11, 12, 13, 14, 13, 15, 14, 16,
+            18, 17, 17, 18, 19, 20, 21, 22, 21, 23, 22,
         ];
 
         Self::from_vertices_and_indices(&vertices, &indices)
@@ -576,12 +665,8 @@ impl Mesh {
         // Тот же индексный паттерн (по граням), что и у `cube_colored` —
         // порядок/позиции вершин идентичны, изменились только UV.
         let indices = [
-            0, 1, 2, 1, 3, 2,
-            4, 6, 5, 5, 6, 7,
-            8, 10, 9, 9, 10, 11,
-            12, 13, 14, 13, 15, 14,
-            16, 18, 17, 17, 18, 19,
-            20, 21, 22, 21, 23, 22,
+            0, 1, 2, 1, 3, 2, 4, 6, 5, 5, 6, 7, 8, 10, 9, 9, 10, 11, 12, 13, 14, 13, 15, 14, 16,
+            18, 17, 17, 18, 19, 20, 21, 22, 21, 23, 22,
         ];
 
         Self::from_vertices_and_indices(&vertices, &indices)
@@ -628,7 +713,13 @@ impl Mesh {
     /// одному treugольному вееру на каждый конец, с простой полярной UV-
     /// разверткой (центр = (0.5,0.5)) — для однотонной резиновой текстуры
     /// шва почти не видно, честная развёртка тут не нужна.
-    pub fn cylinder_textured(radius: f32, width: f32, segments: u32, uv_scale: f32, tint: [f32; 4]) -> Result<Self> {
+    pub fn cylinder_textured(
+        radius: f32,
+        width: f32,
+        segments: u32,
+        uv_scale: f32,
+        tint: [f32; 4],
+    ) -> Result<Self> {
         let segments = segments.max(3);
         let hw = width * 0.5;
         let [r, g, b, a] = tint;
@@ -645,8 +736,12 @@ impl Mesh {
             let (cy, cz) = (angle.cos(), angle.sin());
             let (py, pz) = (cy * radius, cz * radius);
             let u = t * side_u_total;
-            vertices.push(Vertex::with_normal_uv(-hw, py, pz, 0.0, cy, cz, r, g, b, a, u, side_v));
-            vertices.push(Vertex::with_normal_uv(hw, py, pz, 0.0, cy, cz, r, g, b, a, u, 0.0));
+            vertices.push(Vertex::with_normal_uv(
+                -hw, py, pz, 0.0, cy, cz, r, g, b, a, u, side_v,
+            ));
+            vertices.push(Vertex::with_normal_uv(
+                hw, py, pz, 0.0, cy, cz, r, g, b, a, u, 0.0,
+            ));
         }
         for i in 0..segments {
             let base = i * 2;
@@ -656,7 +751,9 @@ impl Mesh {
 
         for &(x, normal_x, flip) in &[(-hw, -1.0f32, true), (hw, 1.0f32, false)] {
             let center_index = vertices.len() as u32;
-            vertices.push(Vertex::with_normal_uv(x, 0.0, 0.0, normal_x, 0.0, 0.0, r, g, b, a, 0.5, 0.5));
+            vertices.push(Vertex::with_normal_uv(
+                x, 0.0, 0.0, normal_x, 0.0, 0.0, r, g, b, a, 0.5, 0.5,
+            ));
             let rim_start = vertices.len() as u32;
             for i in 0..=segments {
                 let t = i as f32 / segments as f32;
@@ -664,7 +761,9 @@ impl Mesh {
                 let (cy, cz) = (angle.cos(), angle.sin());
                 let (py, pz) = (cy * radius, cz * radius);
                 let (u, v) = (0.5 + 0.5 * cy, 0.5 + 0.5 * cz);
-                vertices.push(Vertex::with_normal_uv(x, py, pz, normal_x, 0.0, 0.0, r, g, b, a, u, v));
+                vertices.push(Vertex::with_normal_uv(
+                    x, py, pz, normal_x, 0.0, 0.0, r, g, b, a, u, v,
+                ));
             }
             for i in 0..segments {
                 let (ra, rb) = (rim_start + i, rim_start + i + 1);
@@ -735,11 +834,7 @@ impl MeshInstance {
         let rot_x = Mat4::from_rotation_x(self.rotation[0]);
         let rotation = rot_z * rot_y * rot_x;
 
-        let scale = Mat4::from_scale(Vec3::new(
-            self.scale[0],
-            self.scale[1],
-            self.scale[2],
-        ));
+        let scale = Mat4::from_scale(Vec3::new(self.scale[0], self.scale[1], self.scale[2]));
 
         translation * rotation * scale
     }

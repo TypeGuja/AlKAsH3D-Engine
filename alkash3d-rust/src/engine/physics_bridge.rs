@@ -7,12 +7,15 @@
 //! монолита `impl AlkashEngine` на подсистемы). Перенос дословный, тела
 //! методов не менялись.
 
+use super::{quaternion_to_euler_zyx, AlkashEngine, CarHandle};
+use crate::audio::AudioEngine;
+use crate::math::Vec3;
+use crate::plugin::{
+    joint_type, ConstraintDesc, ConstraintInfo, GPULight, LightConfig, LightPlugin, PhysicsBody,
+    PhysicsConfig, PhysicsContact, PhysicsPlugin, PhysicsStats, PlaneDesc, RaycastHit,
+};
 use windows::core::*;
 use windows::Win32::Foundation::*;
-use crate::plugin::{PhysicsPlugin, LightPlugin, PhysicsConfig, LightConfig, GPULight, PhysicsBody, PhysicsContact, PhysicsStats, ConstraintDesc, ConstraintInfo, PlaneDesc, RaycastHit, joint_type};
-use crate::math::Vec3;
-use crate::audio::AudioEngine;
-use super::{AlkashEngine, CarHandle, quaternion_to_euler_zyx};
 
 impl AlkashEngine {
     /// ИСПРАВЛЕНО (Задача #16 плана — физика и коллизии): раньше путь к
@@ -48,7 +51,10 @@ impl AlkashEngine {
                 Ok(())
             }
             Err(e) => {
-                eprintln!("[ENGINE] Failed to load physics plugin '{}': {}", used_path, e);
+                eprintln!(
+                    "[ENGINE] Failed to load physics plugin '{}': {}",
+                    used_path, e
+                );
                 // ИСПРАВЛЕНО (диагностика "LoadLibraryExW failed"): раньше
                 // здесь всегда терялось реальное сообщение об ошибке —
                 // `Error::from_hresult(HRESULT(1))` печатает через `{:?}`
@@ -58,7 +64,10 @@ impl AlkashEngine {
                 // `eprintln!` выше и так печатает `e`, но только в лог —
                 // теперь то же самое сообщение попадает и в саму ошибку,
                 // которую видит вызывающий код (см. `{:?}` в main_car.rs).
-                Err(Error::new(HRESULT(1), format!("physics plugin load failed: {e}")))
+                Err(Error::new(
+                    HRESULT(1),
+                    format!("physics plugin load failed: {e}"),
+                ))
             }
         }
     }
@@ -109,20 +118,34 @@ impl AlkashEngine {
     /// пересборки. Поэтому если `dll_path` не найден, пробуем тот же файл
     /// внутри соседней папки `deps/` (тот же каталог + "deps/" + имя файла)
     /// как запасной вариант, прежде чем сдаваться.
-    pub fn init_lights(&mut self, dll_path: &str, device_ptr: *mut std::ffi::c_void, config: LightConfig) -> Result<()> {
+    pub fn init_lights(
+        &mut self,
+        dll_path: &str,
+        device_ptr: *mut std::ffi::c_void,
+        config: LightConfig,
+    ) -> Result<()> {
         let fallback_path = Self::deps_fallback_path(dll_path);
         let primary_exists = std::path::Path::new(dll_path).exists();
 
         let (used_path, load_result) = if primary_exists {
-            (dll_path.to_string(), LightPlugin::load(dll_path, device_ptr, config))
+            (
+                dll_path.to_string(),
+                LightPlugin::load(dll_path, device_ptr, config),
+            )
         } else if let Some(fallback) = &fallback_path {
             eprintln!(
                 "[ENGINE] '{}' не найден, пробую запасной путь '{}' (Cargo не скопировал .dll из deps/)",
                 dll_path, fallback
             );
-            (fallback.clone(), LightPlugin::load(fallback, device_ptr, config))
+            (
+                fallback.clone(),
+                LightPlugin::load(fallback, device_ptr, config),
+            )
         } else {
-            (dll_path.to_string(), LightPlugin::load(dll_path, device_ptr, config))
+            (
+                dll_path.to_string(),
+                LightPlugin::load(dll_path, device_ptr, config),
+            )
         };
 
         match load_result {
@@ -132,9 +155,15 @@ impl AlkashEngine {
                 Ok(())
             }
             Err(e) => {
-                eprintln!("[ENGINE] Failed to load light plugin '{}': {}", used_path, e);
+                eprintln!(
+                    "[ENGINE] Failed to load light plugin '{}': {}",
+                    used_path, e
+                );
                 // См. комментарий у аналогичного места в init_physics выше.
-                Err(Error::new(HRESULT(1), format!("light plugin load failed: {e}")))
+                Err(Error::new(
+                    HRESULT(1),
+                    format!("light plugin load failed: {e}"),
+                ))
             }
         }
     }
@@ -214,7 +243,13 @@ impl AlkashEngine {
         let path = std::path::Path::new(dll_path);
         let file_name = path.file_name()?;
         let parent = path.parent()?;
-        Some(parent.join("deps").join(file_name).to_string_lossy().into_owned())
+        Some(
+            parent
+                .join("deps")
+                .join(file_name)
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
 
     /// ИСПРАВЛЕНО (краш видеодрайвера при 2025 телах, воспроизведено
@@ -233,7 +268,11 @@ impl AlkashEngine {
     pub fn add_physics_body(&mut self, body: PhysicsBody) -> Option<i32> {
         self.physics.as_mut().and_then(|p| {
             let id = p.add_body(&body);
-            if id >= 0 { Some(id) } else { None }
+            if id >= 0 {
+                Some(id)
+            } else {
+                None
+            }
         })
     }
 
@@ -285,7 +324,14 @@ impl AlkashEngine {
     /// в `alkash3d-inertial/src/lib.rs`) из `half_extents`, а не из
     /// `radius` — `radius` здесь не используется совсем (0.0, безопасное
     /// значение по умолчанию).
-    pub fn add_box_body(&mut self, x: f32, y: f32, z: f32, mass: f32, half_extents: [f32; 3]) -> Option<i32> {
+    pub fn add_box_body(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        mass: f32,
+        half_extents: [f32; 3],
+    ) -> Option<i32> {
         let body = PhysicsBody {
             position: [x, y, z],
             velocity: [0.0; 3],
@@ -323,7 +369,14 @@ impl AlkashEngine {
     /// (`init_physics` не вызывался или провалился) — в этом случае НЕ
     /// создаёт и визуальную сущность тоже, чтобы не оставлять "мёртвую"
     /// геометрию без физики за спиной у вызывающего кода.
-    pub fn spawn_physics_sphere(&mut self, mesh_index: usize, x: f32, y: f32, z: f32, mass: f32) -> Option<(i32, crate::scene::EntityId)> {
+    pub fn spawn_physics_sphere(
+        &mut self,
+        mesh_index: usize,
+        x: f32,
+        y: f32,
+        z: f32,
+        mass: f32,
+    ) -> Option<(i32, crate::scene::EntityId)> {
         let body_id = self.add_sphere_body(x, y, z, mass)?;
         let entity = self.spawn_mesh_entity(mesh_index);
         if let Some(t) = self.scene.transform_mut(entity) {
@@ -339,7 +392,15 @@ impl AlkashEngine {
     /// ЦИЛИНДРИЧЕСКОЙ части вдоль ЛОКАЛЬНОЙ оси Y тела, см.
     /// `shape_type::CAPSULE`) задают форму напрямую, без промежуточной
     /// структуры `PhysicsBody` на стороне вызывающего кода.
-    pub fn add_capsule_body(&mut self, x: f32, y: f32, z: f32, mass: f32, radius: f32, half_height: f32) -> Option<i32> {
+    pub fn add_capsule_body(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        mass: f32,
+        radius: f32,
+        half_height: f32,
+    ) -> Option<i32> {
         let body = PhysicsBody {
             position: [x, y, z],
             velocity: [0.0; 3],
@@ -513,7 +574,9 @@ impl AlkashEngine {
         }
         for i in 0..self.physics_links.len() {
             let (body_id, entity) = self.physics_links[i];
-            let Some(physics) = self.physics.as_ref() else { break };
+            let Some(physics) = self.physics.as_ref() else {
+                break;
+            };
             let body = physics.get_body(body_id);
             if let Some(t) = self.scene.transform_mut(entity) {
                 t.position = body.position;
@@ -523,11 +586,17 @@ impl AlkashEngine {
     }
 
     pub fn get_gpu_lights(&self) -> &[GPULight] {
-        self.lights.as_ref().map(|l| l.get_gpu_lights()).unwrap_or(&[])
+        self.lights
+            .as_ref()
+            .map(|l| l.get_gpu_lights())
+            .unwrap_or(&[])
     }
 
     pub fn get_contacts(&self) -> &[PhysicsContact] {
-        self.physics.as_ref().map(|p| p.get_contacts()).unwrap_or(&[])
+        self.physics
+            .as_ref()
+            .map(|p| p.get_contacts())
+            .unwrap_or(&[])
     }
 
     /// ДОБАВЛЕНО (полноценная физика — запрос луча против сцены нуждается
@@ -554,7 +623,7 @@ impl AlkashEngine {
     }
 
     /// Шаровой шарнир — держит `body_a`/`body_b` в одной точке
-    /// (`anchor_a`/`anchor_b` — смещения от центра каждого тела),
+    /// (`anchor_a`/`anchor_b` — локальные смещения от центра каждого тела),
     /// вращение свободно по всем осям. Пример: буксировочный трос,
     /// подвеска на одной точке.
     pub fn add_ball_joint(
@@ -656,7 +725,10 @@ impl AlkashEngine {
     /// чтобы один раз проиграть звук/заспавнить обломок на каждую
     /// поломку, а не на каждый кадр, пока constraint остаётся сломанным.
     pub fn get_broken_constraints(&self) -> &[i32] {
-        self.physics.as_ref().map(|p| p.get_broken_constraints()).unwrap_or(&[])
+        self.physics
+            .as_ref()
+            .map(|p| p.get_broken_constraints())
+            .unwrap_or(&[])
     }
 
     /// ДОБАВЛЕНО (Фаза 1 реальной физики): копит силу (Н, мировые
@@ -718,7 +790,12 @@ impl AlkashEngine {
     /// через центр масс — рождает и линейное ускорение, и момент, если
     /// точка приложения не совпадает с центром масс тела. Ключевая
     /// функция для честной подвески (сила пружины/демпфера на колесе).
-    pub fn apply_physics_force_at_point(&mut self, id: i32, force: [f32; 3], world_point: [f32; 3]) {
+    pub fn apply_physics_force_at_point(
+        &mut self,
+        id: i32,
+        force: [f32; 3],
+        world_point: [f32; 3],
+    ) {
         if let Some(p) = self.physics.as_mut() {
             p.apply_force_at_point(id, force, world_point);
         }
@@ -736,7 +813,15 @@ impl AlkashEngine {
     /// отсутствие попадания (например, старым флэт-грунтом как fallback).
     /// `exclude_body` — handle тела, которое нужно пропустить (обычно
     /// собственное тело вызывающего — см. `PhysicsPlugin::raycast`).
-    pub fn physics_raycast(&self, origin: [f32; 3], direction: [f32; 3], max_dist: f32, exclude_body: Option<i32>) -> Option<RaycastHit> {
-        self.physics.as_ref()?.raycast(origin, direction, max_dist, exclude_body)
+    pub fn physics_raycast(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        max_dist: f32,
+        exclude_body: Option<i32>,
+    ) -> Option<RaycastHit> {
+        self.physics
+            .as_ref()?
+            .raycast(origin, direction, max_dist, exclude_body)
     }
 }

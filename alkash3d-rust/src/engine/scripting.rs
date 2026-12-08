@@ -22,7 +22,7 @@
 // этого рефакторинга).
 
 use super::{AlkashEngine, PythonScriptRuntime};
-use windows::core::{Result, Error, HRESULT};
+use windows::core::{Error, Result, HRESULT};
 
 // ===================================================================
 // ДОБАВЛЕНО (скриптинг, этап 1 — нативные C++/Rust плагины)
@@ -60,7 +60,6 @@ pub fn pack_entity_id(id: crate::scene::EntityId) -> u64 {
     ((id.index() as u64) << 32) | (id.generation() as u64)
 }
 
-
 impl AlkashEngine {
     /// ДОБАВЛЕНО (скриптинг, этап 1 — нативные C++/Rust плагины):
     /// прикрепляет логику из `dll_path` к сущности `entity`. Если эта DLL
@@ -77,22 +76,35 @@ impl AlkashEngine {
     /// fallback) — так последующие вызовы с тем же `dll_path` всегда
     /// находят уже загруженный плагин независимо от того, был ли применён
     /// fallback при первой загрузке.
-    pub fn load_native_script(&mut self, dll_path: &str, entity: crate::scene::EntityId) -> Result<ScriptHandle> {
+    pub fn load_native_script(
+        &mut self,
+        dll_path: &str,
+        entity: crate::scene::EntityId,
+    ) -> Result<ScriptHandle> {
         if !self.native_scripts.contains_key(dll_path) {
             let fallback_path = Self::deps_fallback_path(dll_path);
             let primary_exists = std::path::Path::new(dll_path).exists();
             let config = crate::plugin::ScriptConfig { max_scripts: 256 };
 
             let (used_path, load_result) = if primary_exists {
-                (dll_path.to_string(), crate::plugin::ScriptingPlugin::load(dll_path, config))
+                (
+                    dll_path.to_string(),
+                    crate::plugin::ScriptingPlugin::load(dll_path, config),
+                )
             } else if let Some(fallback) = &fallback_path {
                 eprintln!(
                     "[ENGINE] '{}' не найден, пробую запасной путь '{}' (Cargo не скопировал .dll из deps/)",
                     dll_path, fallback
                 );
-                (fallback.clone(), crate::plugin::ScriptingPlugin::load(fallback, config))
+                (
+                    fallback.clone(),
+                    crate::plugin::ScriptingPlugin::load(fallback, config),
+                )
             } else {
-                (dll_path.to_string(), crate::plugin::ScriptingPlugin::load(dll_path, config))
+                (
+                    dll_path.to_string(),
+                    crate::plugin::ScriptingPlugin::load(dll_path, config),
+                )
             };
 
             match load_result {
@@ -101,7 +113,10 @@ impl AlkashEngine {
                     self.native_scripts.insert(dll_path.to_string(), plugin);
                 }
                 Err(e) => {
-                    eprintln!("[ENGINE] Failed to load script plugin '{}': {}", used_path, e);
+                    eprintln!(
+                        "[ENGINE] Failed to load script plugin '{}': {}",
+                        used_path, e
+                    );
                     return Err(Error::from_hresult(HRESULT(1)));
                 }
             }
@@ -123,12 +138,15 @@ impl AlkashEngine {
         // у ScriptEventType::Spawned (scripting_api.rs): плагин может
         // сделать инициализацию, недоступную из create_script (у которого
         // нет доступа ни к чему, кроме entity_id).
-        plugin.dispatch_event(script_id, &crate::plugin::ScriptEvent {
-            event_type: crate::plugin::ScriptEventType::Spawned as u32,
-            source_entity: pack_entity_id(entity),
-            target_entity: pack_entity_id(entity),
-            data: [0.0; 4],
-        });
+        plugin.dispatch_event(
+            script_id,
+            &crate::plugin::ScriptEvent {
+                event_type: crate::plugin::ScriptEventType::Spawned as u32,
+                source_entity: pack_entity_id(entity),
+                target_entity: pack_entity_id(entity),
+                data: [0.0; 4],
+            },
+        );
 
         self.active_scripts.push(handle.clone());
         Ok(handle)
@@ -138,7 +156,11 @@ impl AlkashEngine {
     /// `ScriptEventType` в plugin/scripting_api.rs) — для триггеров/
     /// столкновений/входа в зону и т.п., НЕ для per-frame апдейта (тот
     /// делает `update_native_scripts` автоматически каждый кадр).
-    pub fn dispatch_script_event(&mut self, handle: &ScriptHandle, event: &crate::plugin::ScriptEvent) {
+    pub fn dispatch_script_event(
+        &mut self,
+        handle: &ScriptHandle,
+        event: &crate::plugin::ScriptEvent,
+    ) {
         if let Some(plugin) = self.native_scripts.get_mut(&handle.dll_path) {
             plugin.dispatch_event(handle.script_id, event);
         }
@@ -151,15 +173,19 @@ impl AlkashEngine {
     /// внутренние ресурсы.
     pub fn unload_native_script(&mut self, handle: &ScriptHandle) {
         if let Some(plugin) = self.native_scripts.get_mut(&handle.dll_path) {
-            plugin.dispatch_event(handle.script_id, &crate::plugin::ScriptEvent {
-                event_type: crate::plugin::ScriptEventType::Despawned as u32,
-                source_entity: pack_entity_id(handle.entity),
-                target_entity: pack_entity_id(handle.entity),
-                data: [0.0; 4],
-            });
+            plugin.dispatch_event(
+                handle.script_id,
+                &crate::plugin::ScriptEvent {
+                    event_type: crate::plugin::ScriptEventType::Despawned as u32,
+                    source_entity: pack_entity_id(handle.entity),
+                    target_entity: pack_entity_id(handle.entity),
+                    data: [0.0; 4],
+                },
+            );
             plugin.destroy_script(handle.script_id);
         }
-        self.active_scripts.retain(|h| !(h.dll_path == handle.dll_path && h.script_id == handle.script_id));
+        self.active_scripts
+            .retain(|h| !(h.dll_path == handle.dll_path && h.script_id == handle.script_id));
     }
 
     /// Вызывается КАЖДЫЙ кадр из `update()` — для каждого живого
@@ -234,15 +260,24 @@ impl AlkashEngine {
             let config = crate::plugin::ScriptConfig { max_scripts: 256 };
 
             let (used_path, load_result) = if primary_exists {
-                (dll_path.to_string(), crate::plugin::ScriptingPlugin::load(dll_path, config))
+                (
+                    dll_path.to_string(),
+                    crate::plugin::ScriptingPlugin::load(dll_path, config),
+                )
             } else if let Some(fallback) = &fallback_path {
                 eprintln!(
                     "[ENGINE] '{}' не найден, пробую запасной путь '{}' (Cargo не скопировал .dll из deps/)",
                     dll_path, fallback
                 );
-                (fallback.clone(), crate::plugin::ScriptingPlugin::load(fallback, config))
+                (
+                    fallback.clone(),
+                    crate::plugin::ScriptingPlugin::load(fallback, config),
+                )
             } else {
-                (dll_path.to_string(), crate::plugin::ScriptingPlugin::load(dll_path, config))
+                (
+                    dll_path.to_string(),
+                    crate::plugin::ScriptingPlugin::load(dll_path, config),
+                )
             };
 
             match load_result {
@@ -251,7 +286,10 @@ impl AlkashEngine {
                     self.native_scripts.insert(dll_path.to_string(), plugin);
                 }
                 Err(e) => {
-                    eprintln!("[ENGINE] Failed to load Lua script plugin '{}': {}", used_path, e);
+                    eprintln!(
+                        "[ENGINE] Failed to load Lua script plugin '{}': {}",
+                        used_path, e
+                    );
                     return Err(Error::from_hresult(HRESULT(1)));
                 }
             }
@@ -274,12 +312,15 @@ impl AlkashEngine {
             entity,
         };
 
-        plugin.dispatch_event(script_id, &crate::plugin::ScriptEvent {
-            event_type: crate::plugin::ScriptEventType::Spawned as u32,
-            source_entity: pack_entity_id(entity),
-            target_entity: pack_entity_id(entity),
-            data: [0.0; 4],
-        });
+        plugin.dispatch_event(
+            script_id,
+            &crate::plugin::ScriptEvent {
+                event_type: crate::plugin::ScriptEventType::Spawned as u32,
+                source_entity: pack_entity_id(entity),
+                target_entity: pack_entity_id(entity),
+                data: [0.0; 4],
+            },
+        );
 
         self.active_scripts.push(handle.clone());
         Ok(handle)
@@ -338,7 +379,12 @@ impl AlkashEngine {
     /// Отправляет событие Python-скрипту сущности (см. `on_event` в
     /// bobber.py) — прямой аналог `dispatch_script_event` для Native/Lua,
     /// но без промежуточного `ScriptHandle` (ключ — сама сущность).
-    pub fn dispatch_python_event(&mut self, entity: crate::scene::EntityId, event_type: u32, data: [f32; 4]) {
+    pub fn dispatch_python_event(
+        &mut self,
+        entity: crate::scene::EntityId,
+        event_type: u32,
+        data: [f32; 4],
+    ) {
         if let Some(runtime) = self.python_scripts.get_mut(&entity) {
             runtime.call_on_event(event_type, data);
         }
@@ -363,7 +409,9 @@ impl AlkashEngine {
             };
 
             let new_position = {
-                let Some(runtime) = self.python_scripts.get_mut(&entity) else { continue };
+                let Some(runtime) = self.python_scripts.get_mut(&entity) else {
+                    continue;
+                };
                 runtime.call_update(dt, position, rotation)
             };
 

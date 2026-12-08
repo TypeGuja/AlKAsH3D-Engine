@@ -8,12 +8,12 @@
 //! монолита `impl AlkashEngine` на подсистемы). Перенос дословный, тела
 //! методов не менялись.
 
+use super::AlkashEngine;
+use crate::buffer::Buffer;
+use crate::shader::ShaderBlob;
+use crate::STATE;
 use windows::core::*;
 use windows::Win32::Foundation::*;
-use crate::STATE;
-use crate::shader::ShaderBlob;
-use crate::buffer::Buffer;
-use super::AlkashEngine;
 
 /// ДОБАВЛЕНО (bloom цепочкой уровней): сколько уровней (half-res, 1/4,
 /// 1/8 ...) и до какого размера (меньшая сторона, пиксели) их понижать.
@@ -157,7 +157,10 @@ impl AlkashEngine {
                         err.GetBufferPointer() as *const u8,
                         err.GetBufferSize(),
                     );
-                    eprintln!("Tonemap root signature error: {}", String::from_utf8_lossy(err_data));
+                    eprintln!(
+                        "Tonemap root signature error: {}",
+                        String::from_utf8_lossy(err_data)
+                    );
                 }
                 return Err(Error::from_hresult(HRESULT::from(hr)));
             }
@@ -172,7 +175,9 @@ impl AlkashEngine {
             self.tonemap_root_signature = Some(root_sig);
         }
 
-        println!("[ENGINE] ✓ Tonemap root signature created (SRV table t0 + static sampler s0 + CBV b0)");
+        println!(
+            "[ENGINE] ✓ Tonemap root signature created (SRV table t0 + static sampler s0 + CBV b0)"
+        );
         Ok(())
     }
 
@@ -188,7 +193,9 @@ impl AlkashEngine {
     pub(super) fn create_tonemap_pipeline_state(&mut self) -> Result<()> {
         use windows::Win32::Foundation::{FALSE, TRUE};
         use windows::Win32::Graphics::Direct3D12::*;
-        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+        };
 
         let vs = self.tonemap_vs.as_ref().unwrap();
         let ps = self.tonemap_ps.as_ref().unwrap();
@@ -272,9 +279,21 @@ impl AlkashEngine {
             IBStripCutValue: D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
             PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
             NumRenderTargets: 1,
-            RTVFormats: [DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN],
+            RTVFormats: [
+                DXGI_FORMAT_R8G8B8A8_UNORM,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+            ],
             DSVFormat: DXGI_FORMAT_UNKNOWN,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             NodeMask: 0,
             CachedPSO: D3D12_CACHED_PIPELINE_STATE::default(),
             Flags: D3D12_PIPELINE_STATE_FLAG_NONE,
@@ -307,11 +326,25 @@ impl AlkashEngine {
 
         self.bloom_extract_ps = Some(ShaderBlob::compile(extract_source, "ps_5_0", "main")?);
         self.bloom_blur_ps = Some(ShaderBlob::compile(blur_source, "ps_5_0", "main")?);
-        self.bloom_down_ps = Some(ShaderBlob::compile(include_str!("shaders/bloom_down_ps.hlsl"), "ps_5_0", "main")?);
-        self.bloom_up_ps = Some(ShaderBlob::compile(include_str!("shaders/bloom_up_ps.hlsl"), "ps_5_0", "main")?);
-        self.bloom_streak_ps = Some(ShaderBlob::compile(include_str!("shaders/bloom_streak_ps.hlsl"), "ps_5_0", "main")?);
+        self.bloom_down_ps = Some(ShaderBlob::compile(
+            include_str!("shaders/bloom_down_ps.hlsl"),
+            "ps_5_0",
+            "main",
+        )?);
+        self.bloom_up_ps = Some(ShaderBlob::compile(
+            include_str!("shaders/bloom_up_ps.hlsl"),
+            "ps_5_0",
+            "main",
+        )?);
+        self.bloom_streak_ps = Some(ShaderBlob::compile(
+            include_str!("shaders/bloom_streak_ps.hlsl"),
+            "ps_5_0",
+            "main",
+        )?);
 
-        println!("[ENGINE] ✓ Bloom shaders compiled (extract + down/up chain + separable blur for SSAO)");
+        println!(
+            "[ENGINE] ✓ Bloom shaders compiled (extract + down/up chain + separable blur for SSAO)"
+        );
         Ok(())
     }
 
@@ -334,7 +367,10 @@ impl AlkashEngine {
         // последнее значение) и билинейный сэмплер.
         // Extract читает ещё метку unlit из ambient-таргета (t4): таблица —
         // с hdr_srv_gpu, как у tonemap, до AMBIENT_SRV_SLOT включительно.
-        self.bloom_extract_root_signature = Some(Self::bloom_root_signature_with(crate::render::AMBIENT_SRV_SLOT + 1, true)?);
+        self.bloom_extract_root_signature = Some(Self::bloom_root_signature_with(
+            crate::render::AMBIENT_SRV_SLOT + 1,
+            true,
+        )?);
         self.bloom_chain_root_signature = Some(Self::bloom_root_signature_with(1, true)?);
         println!("[ENGINE] ✓ Bloom root signatures created (SRV table + static sampler s0 + b0)");
         Ok(())
@@ -342,7 +378,10 @@ impl AlkashEngine {
 
     /// `root_constants`: b0 — 4 root constants и билинейный сэмплер (проходы
     /// bloom); иначе b0 — CBV и point-сэмплер (блюр SSAO).
-    fn bloom_root_signature_with(num_srv: u32, root_constants: bool) -> Result<windows::Win32::Graphics::Direct3D12::ID3D12RootSignature> {
+    fn bloom_root_signature_with(
+        num_srv: u32,
+        root_constants: bool,
+    ) -> Result<windows::Win32::Graphics::Direct3D12::ID3D12RootSignature> {
         use windows::Win32::Graphics::Direct3D12::*;
 
         let srv_range = D3D12_DESCRIPTOR_RANGE {
@@ -354,7 +393,11 @@ impl AlkashEngine {
         };
 
         let static_sampler = D3D12_STATIC_SAMPLER_DESC {
-            Filter: if root_constants { D3D12_FILTER_MIN_MAG_MIP_LINEAR } else { D3D12_FILTER_MIN_MAG_MIP_POINT },
+            Filter: if root_constants {
+                D3D12_FILTER_MIN_MAG_MIP_LINEAR
+            } else {
+                D3D12_FILTER_MIN_MAG_MIP_POINT
+            },
             AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
             AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
             AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -434,7 +477,10 @@ impl AlkashEngine {
                         err.GetBufferPointer() as *const u8,
                         err.GetBufferSize(),
                     );
-                    eprintln!("Bloom root signature error: {}", String::from_utf8_lossy(err_data));
+                    eprintln!(
+                        "Bloom root signature error: {}",
+                        String::from_utf8_lossy(err_data)
+                    );
                 }
                 return Err(Error::from_hresult(HRESULT::from(hr)));
             }
@@ -457,7 +503,9 @@ impl AlkashEngine {
     pub(super) fn create_bloom_pipeline_states(&mut self) -> Result<()> {
         use windows::Win32::Foundation::{FALSE, TRUE};
         use windows::Win32::Graphics::Direct3D12::*;
-        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+        };
 
         let vs = self.tonemap_vs.as_ref().unwrap();
         let device = crate::get_device()?;
@@ -523,7 +571,11 @@ impl AlkashEngine {
         let blur_sig = self.bloom_root_signature.as_ref().unwrap();
         let chain_sig = self.bloom_chain_root_signature.as_ref().unwrap();
         let passes = [
-            (self.bloom_extract_ps.as_ref().unwrap(), extract_sig, blend_desc),
+            (
+                self.bloom_extract_ps.as_ref().unwrap(),
+                extract_sig,
+                blend_desc,
+            ),
             (self.bloom_blur_ps.as_ref().unwrap(), blur_sig, blend_desc),
             (self.bloom_down_ps.as_ref().unwrap(), chain_sig, blend_desc),
             (self.bloom_up_ps.as_ref().unwrap(), chain_sig, additive),
@@ -556,9 +608,21 @@ impl AlkashEngine {
                 IBStripCutValue: D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
                 PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
                 NumRenderTargets: 1,
-                RTVFormats: [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN],
+                RTVFormats: [
+                    DXGI_FORMAT_R16G16B16A16_FLOAT,
+                    DXGI_FORMAT_UNKNOWN,
+                    DXGI_FORMAT_UNKNOWN,
+                    DXGI_FORMAT_UNKNOWN,
+                    DXGI_FORMAT_UNKNOWN,
+                    DXGI_FORMAT_UNKNOWN,
+                    DXGI_FORMAT_UNKNOWN,
+                    DXGI_FORMAT_UNKNOWN,
+                ],
                 DSVFormat: DXGI_FORMAT_UNKNOWN,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
                 NodeMask: 0,
                 CachedPSO: D3D12_CACHED_PIPELINE_STATE::default(),
                 Flags: D3D12_PIPELINE_STATE_FLAG_NONE,
@@ -620,12 +684,20 @@ impl AlkashEngine {
         // прохода, просто переиспользует тот же формат-хелпер (R16G16B16A16_FLOAT).
         let textures = sizes
             .iter()
-            .map(|&(w, h)| crate::render::RenderTexture::create_hdr_target(w, h, 1, D3D12_RESOURCE_STATE_RENDER_TARGET))
+            .map(|&(w, h)| {
+                crate::render::RenderTexture::create_hdr_target(
+                    w,
+                    h,
+                    1,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                )
+            })
             .collect::<Result<Vec<_>>>()?;
 
         let rtv_heap = crate::heap::DescriptorHeap::create_rtv_heap(textures.len() as u32)?;
         // на один SRV больше: копия выделенного яркого для лучей
-        let srv_heap = crate::heap::DescriptorHeap::create_cbv_srv_uav_heap(textures.len() as u32 + 1)?;
+        let srv_heap =
+            crate::heap::DescriptorHeap::create_cbv_srv_uav_heap(textures.len() as u32 + 1)?;
 
         let rtv_size = {
             let state = STATE.lock().unwrap();
@@ -637,25 +709,51 @@ impl AlkashEngine {
         };
 
         let streak_slot = textures.len() as u32;
-        let streak_src = crate::render::RenderTexture::create_hdr_target(bloom_width, bloom_height, 1, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)?;
-        streak_src.create_srv(crate::heap::DescriptorHeap::get_cpu_handle(&srv_heap, streak_slot, cbv_srv_uav_size))?;
-        self.bloom_streak_srv_gpu = crate::heap::DescriptorHeap::get_gpu_handle(&srv_heap, streak_slot, cbv_srv_uav_size);
+        let streak_src = crate::render::RenderTexture::create_hdr_target(
+            bloom_width,
+            bloom_height,
+            1,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        )?;
+        streak_src.create_srv(crate::heap::DescriptorHeap::get_cpu_handle(
+            &srv_heap,
+            streak_slot,
+            cbv_srv_uav_size,
+        ))?;
+        self.bloom_streak_srv_gpu =
+            crate::heap::DescriptorHeap::get_gpu_handle(&srv_heap, streak_slot, cbv_srv_uav_size);
         self.bloom_streak_src = Some(streak_src);
 
         let mut levels = Vec::with_capacity(textures.len());
         for (i, texture) in textures.into_iter().enumerate() {
             let rtv = crate::heap::DescriptorHeap::get_cpu_handle(&rtv_heap, i as u32, rtv_size);
             texture.create_rtv(rtv)?;
-            texture.create_srv(crate::heap::DescriptorHeap::get_cpu_handle(&srv_heap, i as u32, cbv_srv_uav_size))?;
-            let srv_gpu = crate::heap::DescriptorHeap::get_gpu_handle(&srv_heap, i as u32, cbv_srv_uav_size);
-            levels.push(super::BloomMip { texture, rtv, srv_gpu, is_srv: false });
+            texture.create_srv(crate::heap::DescriptorHeap::get_cpu_handle(
+                &srv_heap,
+                i as u32,
+                cbv_srv_uav_size,
+            ))?;
+            let srv_gpu =
+                crate::heap::DescriptorHeap::get_gpu_handle(&srv_heap, i as u32, cbv_srv_uav_size);
+            levels.push(super::BloomMip {
+                texture,
+                rtv,
+                srv_gpu,
+                is_srv: false,
+            });
         }
 
         let renderer = self.renderer.as_ref().ok_or_else(|| {
-            eprintln!("[ENGINE] ERROR: create_bloom_resources() called before renderer initialized");
+            eprintln!(
+                "[ENGINE] ERROR: create_bloom_resources() called before renderer initialized"
+            );
             Error::from_hresult(HRESULT(1))
         })?;
-        let bloom_final_srv_cpu = crate::heap::DescriptorHeap::get_cpu_handle(&renderer.srv_uav_heap, 1, cbv_srv_uav_size);
+        let bloom_final_srv_cpu = crate::heap::DescriptorHeap::get_cpu_handle(
+            &renderer.srv_uav_heap,
+            1,
+            cbv_srv_uav_size,
+        );
         levels[0].texture.create_srv(bloom_final_srv_cpu)?;
 
         let mut levels = levels.into_iter();
@@ -670,7 +768,9 @@ impl AlkashEngine {
 
         println!(
             "[ENGINE] ✓ Bloom resources created: {}x{} half-res + {} smaller levels",
-            bloom_width, bloom_height, self.bloom_mips.len()
+            bloom_width,
+            bloom_height,
+            self.bloom_mips.len()
         );
         Ok(())
     }
