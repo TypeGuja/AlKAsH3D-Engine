@@ -86,9 +86,9 @@ contains
         real(c_float), intent(out) :: t, point(3), normal(3)
 
         real(c_float) :: inv_q(4), local_origin(3), local_dir(3), local_normal(3)
-        real(c_float) :: t_near, t_far, inv_d, t1, t2, tmp
+        real(c_float) :: t_near, t_far, inv_d, t1, t2, tmp, near_sign, far_sign
         integer :: axis
-        real(c_float) :: axis_normal_sign
+        real(c_float) :: local_far_normal(3)
 
         hit = 0
         t = 0.0
@@ -100,8 +100,9 @@ contains
         local_dir = rotate_vec_by_quat(dir, inv_q)
 
         t_near = 0.0
-        t_far = max_dist
+        t_far = huge(1.0_c_float)
         local_normal = [0.0, 0.0, 0.0]
+        local_far_normal = [0.0, 0.0, 0.0]
 
         do axis = 1, 3
             if (abs(local_dir(axis)) < RC_EPS) then
@@ -116,51 +117,65 @@ contains
             inv_d = 1.0 / local_dir(axis)
             t1 = (-half_extents(axis) - local_origin(axis)) * inv_d
             t2 = (half_extents(axis) - local_origin(axis)) * inv_d
-            axis_normal_sign = -1.0 ! входим через грань "-half_extents"
+            near_sign = -1.0 ! входим через грань "-half_extents"
             if (t1 > t2) then
                 tmp = t1; t1 = t2; t2 = tmp
-                axis_normal_sign = 1.0 ! луч идёт в обратную сторону — входим через "+half_extents"
+                near_sign = 1.0 ! луч идёт в обратную сторону — входит через "+half_extents"
             end if
+            far_sign = -near_sign
 
             if (t1 > t_near) then
                 t_near = t1
                 local_normal = [0.0, 0.0, 0.0]
-                local_normal(axis) = axis_normal_sign
+                local_normal(axis) = near_sign
             end if
-            t_far = min(t_far, t2)
+            if (t2 < t_far) then
+                t_far = t2
+                local_far_normal = [0.0, 0.0, 0.0]
+                local_far_normal(axis) = far_sign
+            end if
             if (t_near > t_far) return
         end do
 
-        if (t_near > max_dist) return
+        if (t_near > 0.0_c_float) then
+            t = t_near
+            normal = rotate_vec_by_quat(local_normal, orientation)
+        else
+            ! The ray origin is inside or exactly on the box. Return the
+            ! first exit surface instead of a zero-distance hit with a zero
+            ! normal, matching the sphere ray's inside-origin behavior.
+            if (t_far < 0.0_c_float .or. t_far > max_dist) return
+            t = t_far
+            normal = rotate_vec_by_quat(local_far_normal, orientation)
+        end if
+        if (t > max_dist) return
 
         hit = 1
-        t = t_near
-        point = center + rotate_vec_by_quat(local_origin + local_dir * t_near, orientation)
-        normal = rotate_vec_by_quat(local_normal, orientation)
+        point = center + rotate_vec_by_quat(local_origin + local_dir * t, orientation)
     end subroutine ray_box
 
     ! ===================================================================
     ! ЛУЧ vs КАПСУЛА (см. shape_type::CAPSULE в lib.rs/rigid_body.f90)
     ! ===================================================================
-    ! Точная (не приближение сэмплированием) аналитическая формула —
-    ! стандартный приём Иниго Килеса для пересечения луча с капсулой
-    ! (cм. его статьи про signed distance functions/raymarching, широко
-    ! используемая и проверенная формула): сперва честно проверяем боковую
-    ! (цилиндрическую) поверхность капсулы, и ТОЛЬКО если попадание пришлось
-    ! мимо цилиндрической части (за пределами отрезка [pa,pb]) — проверяем
-    ! соответствующую полусферу-крышку как обычную сферу.
+    ! Точное аналитическое пересечение луча с боковой поверхностью
+    ! капсулы и двумя внешними полусферами. Проверяются оба корня для
+    ! каждой поверхности, затем выбирается ближайший допустимый hit.
+    ! Ограничение полусфер исключает ложные точки на их внутренних
+    ! половинах, а проверка дальних корней корректно обрабатывает лучи,
+    ! начатые внутри капсулы.
     subroutine ray_capsule(origin, dir, pa, pb, radius, max_dist, hit, t, point, normal)
         real(c_float), intent(in) :: origin(3), dir(3), pa(3), pb(3), radius, max_dist
         integer(c_int), intent(out) :: hit
         real(c_float), intent(out) :: t, point(3), normal(3)
 
         real(c_float) :: ba(3), oa(3), baba, bard, baoa, rdoa, oaoa
-        real(c_float) :: a, b, c, h, y
-        integer(c_int) :: cap_hit
-        real(c_float) :: cap_t, cap_point(3), cap_normal(3)
+        real(c_float) :: a, b, c, discriminant, y, tc, roots(2), radial(3), radial_len
+        real(c_float) :: cap_center(3), cap_oc(3), cap_b, cap_c, cap_disc, cap_roots(2)
+        real(c_float) :: candidate_point(3), candidate_normal(3), axial_position
+        integer :: i, cap_index
 
         hit = 0
-        t = 0.0
+        t = huge(1.0_c_float)
         point = 0.0
         normal = 0.0
 
@@ -172,48 +187,67 @@ contains
         rdoa = dot3(dir, oa)
         oaoa = dot3(oa, oa)
 
-        a = baba - bard * bard
-        if (abs(a) < RC_EPS) then
-            ! Луч (почти) параллелен оси капсулы — цилиндрическая часть
-            ! вырождена (нет единственного "бокового" пересечения),
-            ! честно проверяем только обе полусферы-крышки ниже.
+        if (baba > RC_EPS) then
+            a = baba - bard * bard
         else
+            a = 0.0_c_float
+        end if
+        if (a > RC_EPS .and. baba > RC_EPS) then
             b = baba * rdoa - baoa * bard
             c = baba * oaoa - baoa * baoa - radius * radius * baba
-            h = b * b - a * c
-            if (h >= 0.0) then
-                t = (-b - sqrt(h)) / a
-                if (t >= 0.0 .and. t <= max_dist) then
-                    y = baoa + t * bard
-                    if (y > 0.0 .and. y < baba) then
-                        ! Честное попадание в боковую (цилиндрическую)
-                        ! поверхность — не в крышки.
-                        hit = 1
-                        point = origin + dir * t
-                        normal = (oa + dir * t - ba * (y / baba)) / radius
-                        return
-                    end if
-                end if
+            discriminant = b * b - a * c
+            if (discriminant >= 0.0_c_float) then
+                roots = [(-b - sqrt(discriminant)) / a, (-b + sqrt(discriminant)) / a]
+                do i = 1, 2
+                    tc = roots(i)
+                    if (tc < 0.0_c_float .or. tc > max_dist .or. tc >= t) cycle
+                    y = baoa + tc * bard
+                    if (y < 0.0_c_float .or. y > baba) cycle
+                    candidate_point = origin + dir * tc
+                    radial = oa + dir * tc - ba * (y / baba)
+                    radial_len = sqrt(dot3(radial, radial))
+                    if (radial_len <= RC_EPS) cycle
+                    hit = 1
+                    t = tc
+                    point = candidate_point
+                    normal = radial / radial_len
+                end do
             end if
         end if
 
-        ! Мимо цилиндрической части (или она вырождена) — проверяем обе
-        ! полусферы-крышки как обычные сферы, берём ближайшее попадание.
-        call ray_sphere(origin, dir, pa, radius, max_dist, cap_hit, cap_t, cap_point, cap_normal)
-        if (cap_hit /= 0) then
-            hit = 1
-            t = cap_t
-            point = cap_point
-            normal = cap_normal
-        end if
-        call ray_sphere(origin, dir, pb, radius, max_dist, cap_hit, cap_t, cap_point, cap_normal)
-        if (cap_hit /= 0) then
-            if (hit == 0 .or. cap_t < t) then
-                hit = 1
-                t = cap_t
-                point = cap_point
-                normal = cap_normal
+        ! Each cap is only a hemisphere. Intersections on its inward half
+        ! lie inside the capsule's cylinder and are not surface hits. Check
+        ! both sphere roots so rays originating inside still find the exit.
+        do cap_index = 1, 2
+            if (cap_index == 1) then
+                cap_center = pa
+            else
+                cap_center = pb
             end if
+            cap_oc = origin - cap_center
+            cap_b = dot3(cap_oc, dir)
+            cap_c = dot3(cap_oc, cap_oc) - radius * radius
+            cap_disc = cap_b * cap_b - cap_c
+            if (cap_disc < 0.0_c_float) cycle
+            cap_roots = [-cap_b - sqrt(cap_disc), -cap_b + sqrt(cap_disc)]
+            do i = 1, 2
+                tc = cap_roots(i)
+                if (tc < 0.0_c_float .or. tc > max_dist .or. tc >= t) cycle
+                candidate_point = origin + dir * tc
+                axial_position = dot3(candidate_point - pa, ba)
+                if (cap_index == 1 .and. axial_position > RC_EPS) cycle
+                if (cap_index == 2 .and. axial_position < baba - RC_EPS) cycle
+                candidate_normal = (candidate_point - cap_center) / radius
+                hit = 1
+                t = tc
+                point = candidate_point
+                normal = candidate_normal
+            end do
+        end do
+
+        if (hit == 0) then
+            t = 0.0_c_float
+            return
         end if
     end subroutine ray_capsule
 

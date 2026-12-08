@@ -3,11 +3,10 @@
 
 module kernels_optimized_mod
     use, intrinsic :: iso_c_binding
-    ! ДОБАВЛЕНО (физика автомобиля — вращение кузова): integrate_orientation
-    ! — та же функция, что использует integrate_bodies в rigid_body.f90 (не
-    ! дублируем формулу интеграции кватерниона второй раз здесь — только
-    ! импортируем и переиспользуем).
-    use rigid_body_mod, only: rigid_body_c, contact_c, integrate_orientation
+    ! Reuse rigid_body_mod's shared linear and angular integrators so the
+    ! plugin batch path and standalone Fortran path follow the same model.
+    use rigid_body_mod, only: rigid_body_c, contact_c, integrate_orientation, &
+            integrate_linear_motion, integrate_rigid_angular_motion, rotate_vec_by_quat, quat_conjugate
     implicit none
 
     ! SIMD параметры
@@ -29,10 +28,7 @@ contains
         integer(c_int), intent(in), value :: start_idx, end_idx
 
         integer :: i
-        real(c_float) :: dt_linear, dt_angular
-
-        dt_linear = dt
-        dt_angular = dt
+        real(c_float) :: linear_acceleration(3)
 
         ! ПРИМЕЧАНИЕ: эта функция теперь вызывается из Rust на РЕАЛЬНО
         ! непересекающихся срезах памяти (см. integrate_parallel в lib.rs,
@@ -46,48 +42,15 @@ contains
         ! несмотря на название и параметр.
         do i = start_idx, end_idx
             if (bodies(i)%is_asleep == 0 .and. bodies(i)%is_static == 0) then
-                ! Линейная динамика
-                ! ДОБАВЛЕНО (apply_force/apply_impulse — фундамент для
-                ! реальной физики вождения): поле `acceleration` в
-                ! rigid_body_c существовало и заполнялось нулями с самого
-                ! начала, но раньше НИКОГДА не читалось здесь — только
-                ! angular_acceleration ниже реально влияла на движение,
-                ! линейное ускорение было мёртвым полем. Rust-сторона
-                ! (`FortranPhysics::batch_integrate` в ffi/mod.rs) теперь
-                ! перед каждым вызовом переносит накопленный apply_force()
-                ! аккумулятор сюда (acceleration = force_accum * inv_mass)
-                ! и обнуляет аккумулятор сразу после — эта строка то самое
-                ! место, где эта сила реально становится движением.
-                bodies(i)%velocity(1) = bodies(i)%velocity(1) + bodies(i)%acceleration(1) * dt_linear
-                bodies(i)%velocity(2) = bodies(i)%velocity(2) + bodies(i)%acceleration(2) * dt_linear
-                bodies(i)%velocity(3) = bodies(i)%velocity(3) + bodies(i)%acceleration(3) * dt_linear
-                bodies(i)%velocity(2) = bodies(i)%velocity(2) + gravity * dt_linear
-                bodies(i)%position(1) = bodies(i)%position(1) + bodies(i)%velocity(1) * dt_linear
-                bodies(i)%position(2) = bodies(i)%position(2) + bodies(i)%velocity(2) * dt_linear
-                bodies(i)%position(3) = bodies(i)%position(3) + bodies(i)%velocity(3) * dt_linear
+                ! Integrate body forces and gravity together through the exact
+                ! constant-acceleration/linear-drag solution for this step.
+                linear_acceleration = bodies(i)%acceleration
+                linear_acceleration(2) = linear_acceleration(2) + gravity
+                call integrate_linear_motion(bodies(i)%position, bodies(i)%velocity, &
+                        linear_acceleration, dt, bodies(i)%linear_damping)
 
-                ! Угловая динамика
-                bodies(i)%angular_velocity(1) = bodies(i)%angular_velocity(1) + &
-                        bodies(i)%angular_acceleration(1) * dt_angular
-                bodies(i)%angular_velocity(2) = bodies(i)%angular_velocity(2) + &
-                        bodies(i)%angular_acceleration(2) * dt_angular
-                bodies(i)%angular_velocity(3) = bodies(i)%angular_velocity(3) + &
-                        bodies(i)%angular_acceleration(3) * dt_angular
+                call integrate_rigid_angular_motion(bodies(i), dt, bodies(i)%angular_damping)
 
-                ! Демпфирование
-                bodies(i)%velocity = bodies(i)%velocity * (1.0 - bodies(i)%linear_damping * dt_linear)
-                bodies(i)%angular_velocity = bodies(i)%angular_velocity * &
-                        (1.0 - bodies(i)%angular_damping * dt_angular)
-
-                ! ДОБАВЛЕНО (физика автомобиля — вращение кузова): см.
-                ! integrate_orientation в rigid_body.f90. Эта функция
-                ! (batch_integrate), а не integrate_bodies, реально
-                ! вызывается каждый кадр из Rust (FortranPhysics::
-                ! batch_integrate в ffi/mod.rs) — без вызова здесь
-                ! orientation тела так и оставался бы всегда равен
-                ! начальному значению, несмотря на то что integrate_bodies
-                ! уже умеет его крутить.
-                call integrate_orientation(bodies(i)%orientation, bodies(i)%angular_velocity, dt_angular)
             end if
         end do
     end subroutine batch_integrate
@@ -185,8 +148,105 @@ contains
         t2(3) = normal(1)*t1(2) - normal(2)*t1(1)
     end subroutine compute_tangent_basis
 
+    pure function cross3(a, b) result(c)
+        real(c_float), intent(in) :: a(3), b(3)
+        real(c_float) :: c(3)
+        c = [a(2)*b(3)-a(3)*b(2), a(3)*b(1)-a(1)*b(3), a(1)*b(2)-a(2)*b(1)]
+    end function cross3
+
+    pure function inverse_inertia_world_mul(body, torque) result(alpha)
+        type(rigid_body_c), intent(in) :: body
+        real(c_float), intent(in) :: torque(3)
+        real(c_float) :: alpha(3), q(4), qnorm, local_torque(3)
+        ! Spheres (and any exactly isotropic inertia tensor) are invariant
+        ! under rotation. This is the hot path for sphere-heavy scenes and
+        ! avoids quaternion normalization/rotations for every contact axis.
+        if (body%inv_inertia(1,2) == 0.0_c_float .and. &
+            body%inv_inertia(1,3) == 0.0_c_float .and. &
+            body%inv_inertia(2,1) == 0.0_c_float .and. &
+            body%inv_inertia(2,3) == 0.0_c_float .and. &
+            body%inv_inertia(3,1) == 0.0_c_float .and. &
+            body%inv_inertia(3,2) == 0.0_c_float .and. &
+            body%inv_inertia(1,1) == body%inv_inertia(2,2) .and. &
+            body%inv_inertia(2,2) == body%inv_inertia(3,3)) then
+            alpha = body%inv_inertia(1,1) * torque
+            return
+        end if
+        qnorm = sqrt(sum(body%orientation**2))
+        if (qnorm > 1.0e-8_c_float) then
+            q = body%orientation / qnorm
+        else
+            q = [0.0_c_float, 0.0_c_float, 0.0_c_float, 1.0_c_float]
+        end if
+        local_torque = rotate_vec_by_quat(torque, quat_conjugate(q))
+        alpha = rotate_vec_by_quat(matmul(body%inv_inertia, local_torque), q)
+    end function inverse_inertia_world_mul
+
+    pure function contact_mass_entry(body_a, body_b, r_a, r_b, axis_i, axis_j) result(value)
+        type(rigid_body_c), intent(in) :: body_a, body_b
+        real(c_float), intent(in) :: r_a(3), r_b(3), axis_i(3), axis_j(3)
+        real(c_float) :: value, angular_a(3), angular_b(3)
+        angular_a = cross3(inverse_inertia_world_mul(body_a, cross3(r_a, axis_j)), r_a)
+        angular_b = cross3(inverse_inertia_world_mul(body_b, cross3(r_b, axis_j)), r_b)
+        value = (body_a%inv_mass + body_b%inv_mass) * dot_product(axis_i, axis_j) &
+                + dot_product(axis_i, angular_a + angular_b)
+    end function contact_mass_entry
+
+    pure function contact_point_velocity(body, r) result(velocity)
+        type(rigid_body_c), intent(in) :: body
+        real(c_float), intent(in) :: r(3)
+        real(c_float) :: velocity(3)
+        velocity = body%velocity + cross3(body%angular_velocity, r)
+    end function contact_point_velocity
+
+    subroutine apply_pair_impulse(body_a, body_b, r_a, r_b, impulse)
+        type(rigid_body_c), intent(inout) :: body_a, body_b
+        real(c_float), intent(in) :: r_a(3), r_b(3), impulse(3)
+        body_a%velocity = body_a%velocity - impulse * body_a%inv_mass
+        body_b%velocity = body_b%velocity + impulse * body_b%inv_mass
+        body_a%angular_velocity = body_a%angular_velocity &
+                - inverse_inertia_world_mul(body_a, cross3(r_a, impulse))
+        body_b%angular_velocity = body_b%angular_velocity &
+                + inverse_inertia_world_mul(body_b, cross3(r_b, impulse))
+    end subroutine apply_pair_impulse
+
+    subroutine correct_contact_position_pair(body_a, body_b, normal, penetration, point)
+        type(rigid_body_c), intent(inout) :: body_a, body_b
+        real(c_float), intent(in) :: normal(3), penetration, point(3)
+        real(c_float), parameter :: POSITION_SLOP = 0.005_c_float
+        real(c_float), parameter :: POSITION_CORRECTION = 0.8_c_float
+        real(c_float) :: r_a(3), r_b(3), effective_mass, depth, position_impulse
+        real(c_float) :: correction(3), angular_a(3), angular_b(3)
+
+        if (body_a%is_static == 1 .and. body_b%is_static == 1) return
+        depth = max(0.0_c_float, penetration - POSITION_SLOP)
+        if (depth <= 0.0_c_float) return
+
+        r_a = point - body_a%position
+        r_b = point - body_b%position
+        effective_mass = contact_mass_entry(body_a, body_b, r_a, r_b, normal, normal)
+        if (effective_mass <= 1.0e-8_c_float) return
+
+        ! Pseudo-impulse removes overlap without changing real velocities.
+        ! Off-centre contacts use the same translational and rotational
+        ! effective mass as a real impulse, so correction can rotate bodies.
+        position_impulse = POSITION_CORRECTION * depth / effective_mass
+        correction = normal * position_impulse
+        if (body_a%is_static == 0) then
+            body_a%position = body_a%position - correction * body_a%inv_mass
+            angular_a = -inverse_inertia_world_mul(body_a, cross3(r_a, correction))
+            call integrate_orientation(body_a%orientation, angular_a, 1.0_c_float)
+        end if
+        if (body_b%is_static == 0) then
+            body_b%position = body_b%position + correction * body_b%inv_mass
+            angular_b = inverse_inertia_world_mul(body_b, cross3(r_b, correction))
+            call integrate_orientation(body_b%orientation, angular_b, 1.0_c_float)
+        end if
+    end subroutine correct_contact_position_pair
+
     ! ===================================================================
-    ! VECTORIZED SOLVE CONTACTS (безопасно для параллельного исполнения)
+    ! ITERATIVE CONTACT SOLVER. Contacts are processed sequentially so
+    ! shared bodies observe each previous impulse in deterministic order.
     ! ===================================================================
     subroutine solve_contacts_vectorized(bodies, contacts, n_contacts, iterations, dt) &
             bind(c, name="solve_contacts_vectorized")
@@ -202,217 +262,158 @@ contains
         real(c_float), intent(in), value :: dt
 
         integer :: iter, i, idx_a, idx_b
-        real(c_float) :: rel_vel(3), vel_normal, impulse
-        real(c_float) :: restitution, inv_mass_sum
-        real(c_float) :: correction(3)
-        real(c_float) :: delta_a(3), delta_b(3)
-        ! ДОБАВЛЕНО (баг, найденный при аудите по жалобе пользователя):
-        ! позиционная коррекция ниже раньше ВСЕГДА делилась фиксированно
-        ! 50/50 между `a` и `b` (через `penetration * 0.5` для каждого),
-        ! не глядя на реальное соотношение масс — то есть точно та же
-        ! ошибка, что уже была найдена и исправлена в
-        ! rigid_body.f90/resolve_contact_simple, но осталась неисправленной
-        ! ЗДЕСЬ — а именно эта функция (solve_contacts_vectorized), а не
-        ! rigid_body.f90/solve_contacts, реально вызывается каждый кадр из
-        ! Rust (см. PhysicsState::update в lib.rs). Для контакта со
-        ! статикой это маскировалось отдельной проверкой `is_static == 0`
-        ! (коррекция для статичного тела просто не применялась вообще), но
-        ! для ДВУХ динамических тел разной массы 50/50-коррекция физически
-        ! неверна — лёгкое тело должно сдвигаться больше тяжёлого,
-        ! пропорционально их inv_mass. Теперь общая доля считается один раз
-        ! на контакт (total_inv_mass_pos) и используется в обеих ветках
-        ! ниже — то же самое соотношение, что уже применяется к скоростному
-        ! импульсу выше (через inv_mass_sum).
-        real(c_float) :: total_inv_mass_pos, share_a_pos, share_b_pos
-        ! ДОБАВЛЕНО (трение): поля tangent1/tangent2/friction_impulse в
-        ! contact_c существовали и прокидывались через FFI ещё до этого —
-        ! но ни один solve-путь их не читал и не считал касательный
-        ! импульс, только нормальный (restitution). Модель — Coulomb-
-        ! трение per-iteration (без warm-starting между итерациями, тот же
-        ! уровень упрощения, что уже применяется к нормальному импульсу
-        ! выше в этой же функции): клэмп по НЕ-накопленному нормальному
-        ! импульсу текущей итерации, а не по накопленному за весь шаг.
-        real(c_float) :: t1(3), t2(3), vt1, vt2, mu, jt1, jt2, max_friction
-        real(c_float) :: delta_a_t(3), delta_b_t(3)
+        real(c_float) :: rel_vel(3), vel_normal, delta_normal, new_normal, effective_mass
+        real(c_float) :: restitution, inv_mass_sum, normal_length
+        ! Контакт действует в точке, поэтому импульс меняет как линейную,
+        ! так и угловую скорость. Контактная матрица учитывает мировой
+        ! inverse-inertia tensor каждого тела и сцепленные касательные оси.
+        real(c_float) :: t1(3), t2(3), r_a(3), r_b(3), j_t(3)
+        real(c_float) :: k11, k12, k22, determinant, v1, v2, jt1, jt2
+        real(c_float) :: mu, max_friction, tangent_speed, delta_t1, delta_t2
+        real(c_float) :: normal_impulses(n_contacts), target_normal_velocities(n_contacts)
+        real(c_float) :: normal_effective_masses(n_contacts)
+        real(c_float) :: tangent_k11(n_contacts), tangent_k12(n_contacts), tangent_k22(n_contacts)
+        logical :: iteration_changed
+        logical :: valid_contact(n_contacts), normal_mass_ready(n_contacts), tangent_mass_ready(n_contacts)
+        real(c_float), parameter :: RESTITUTION_THRESHOLD = 1.0_c_float
+        real(c_float), parameter :: VELOCITY_TOLERANCE = 1.0e-6_c_float
 
-        ! Обнуляем накопленный за шаг friction_impulse ОДИН раз до цикла
-        ! итераций — та же семантика "сбрасывается каждый вызов solve",
-        ! что уже применяется к constraint%linear_impulse в solver.f90.
-        ! Только диагностика (не влияет на клэмп следующей итерации —
-        ! каждая итерация клэмпает по своему собственному impulse).
+        normal_impulses = 0.0_c_float
+        target_normal_velocities = 0.0_c_float
+        normal_effective_masses = 0.0_c_float
+        tangent_k11 = 0.0_c_float
+        tangent_k12 = 0.0_c_float
+        tangent_k22 = 0.0_c_float
+        normal_mass_ready = .false.
+        tangent_mass_ready = .false.
+        valid_contact = .false.
+        ! Accumulated impulses belong to one solver step. Normalize each
+        ! contact normal once and capture restitution from the initial impact
+        ! speed so later PGS iterations cannot repeatedly add bounce energy.
         do i = 1, n_contacts
             contacts(i)%friction_impulse = 0.0
+            normal_length = sqrt(sum(contacts(i)%normal * contacts(i)%normal))
+            if (normal_length <= 1.0e-8_c_float) cycle
+            contacts(i)%normal = contacts(i)%normal / normal_length
+            call compute_tangent_basis(contacts(i)%normal, t1, t2)
+            contacts(i)%tangent1 = t1
+            contacts(i)%tangent2 = t2
+            idx_a = contacts(i)%body_a + 1
+            idx_b = contacts(i)%body_b + 1
+            if (bodies(idx_a)%is_static == 1 .and. bodies(idx_b)%is_static == 1) cycle
+            r_a = contacts(i)%point - bodies(idx_a)%position
+            r_b = contacts(i)%point - bodies(idx_b)%position
+            rel_vel = contact_point_velocity(bodies(idx_b), r_b) &
+                    - contact_point_velocity(bodies(idx_a), r_a)
+            vel_normal = dot_product(rel_vel, contacts(i)%normal)
+            if (vel_normal < -RESTITUTION_THRESHOLD) then
+                restitution = min(1.0_c_float, max(0.0_c_float, &
+                        0.5_c_float * (bodies(idx_a)%restitution + bodies(idx_b)%restitution)))
+                target_normal_velocities(i) = -restitution * vel_normal
+            end if
+            valid_contact(i) = .true.
         end do
 
-        ! ИСПРАВЛЕНО: раньше `!$omp parallel do` тут распараллеливал цикл
-        ! ПО КОНТАКТАМ и напрямую писал в `bodies(idx_a)%velocity/position`
-        ! и `bodies(idx_b)%...`. Если два РАЗНЫХ контакта в одной итерации
-        ! ссылались на ОДНО И ТО ЖЕ тело (обычное дело — например, куб,
-        ! лежащий сразу на нескольких соседних плитках пола), два потока
-        ! одновременно читали-модифицировали-записывали один и тот же
-        ! `bodies(idx)` — гонка данных, потерянные импульсы, "провисающая"
-        ! физика. Теперь каждое обновление скорости/позиции — отдельный
-        ! `!$omp atomic update` НА КАЖДУЮ КОМПОНЕНТУ, что делает это
-        ! безопасным для параллельного исполнения (Якоби-подобная схема:
-        ! чуть иная сходимость по сравнению со строго последовательным
-        ! Gauss-Seidel, но корректная и безопасная).
+        ! Contacts can share bodies. Atomic writes alone do not make ordinary
+        ! reads of the same velocities race-free, so solve contacts sequentially.
+        ! A future parallel solver needs independent islands or graph coloring.
         do iter = 1, iterations
-            !$omp parallel do private(i, idx_a, idx_b, rel_vel, vel_normal, &
-            !$omp                      restitution, impulse, inv_mass_sum, correction, &
-            !$omp                      total_inv_mass_pos, share_a_pos, share_b_pos, &
-            !$omp                      t1, t2, vt1, vt2, mu, jt1, jt2, max_friction, &
-            !$omp                      delta_a_t, delta_b_t)
+            iteration_changed = .false.
             do i = 1, n_contacts
+                if (.not. valid_contact(i)) cycle
                 idx_a = contacts(i)%body_a + 1
                 idx_b = contacts(i)%body_b + 1
 
                 if (bodies(idx_a)%is_static == 1 .and. bodies(idx_b)%is_static == 1) cycle
 
-                rel_vel = bodies(idx_b)%velocity - bodies(idx_a)%velocity
+                r_a = contacts(i)%point - bodies(idx_a)%position
+                r_b = contacts(i)%point - bodies(idx_b)%position
+                rel_vel = contact_point_velocity(bodies(idx_b), r_b) &
+                        - contact_point_velocity(bodies(idx_a), r_a)
                 vel_normal = rel_vel(1)*contacts(i)%normal(1) + &
                         rel_vel(2)*contacts(i)%normal(2) + &
                         rel_vel(3)*contacts(i)%normal(3)
 
-                if (vel_normal < 0.0) then
-                    restitution = (bodies(idx_a)%restitution + bodies(idx_b)%restitution) * 0.5
-                    impulse = -(1.0 + restitution) * vel_normal
-
-                    inv_mass_sum = bodies(idx_a)%inv_mass + bodies(idx_b)%inv_mass
-                    if (inv_mass_sum > 0.0) then
-                        impulse = impulse / inv_mass_sum
-
-                        ! gfortran отказывается делать `!$omp atomic update` на
-                        ! bodies(idx)%velocity(k), если правая часть САМА
-                        ! читает другой компонент того же bodies(idx) (тут —
-                        ! %inv_mass): "expr ... cannot reference var" — он
-                        ! консервативно считает весь bodies(idx) одной
-                        ! переменной. Фикс — посчитать дельту заранее в
-                        ! локальный массив, чтобы правая часть atomic-присваивания
-                        ! вообще не трогала bodies(...).
-                        delta_a = contacts(i)%normal * (impulse * bodies(idx_a)%inv_mass)
-                        delta_b = contacts(i)%normal * (impulse * bodies(idx_b)%inv_mass)
-
-                        !$omp atomic update
-                        bodies(idx_a)%velocity(1) = bodies(idx_a)%velocity(1) - delta_a(1)
-                        !$omp atomic update
-                        bodies(idx_a)%velocity(2) = bodies(idx_a)%velocity(2) - delta_a(2)
-                        !$omp atomic update
-                        bodies(idx_a)%velocity(3) = bodies(idx_a)%velocity(3) - delta_a(3)
-
-                        !$omp atomic update
-                        bodies(idx_b)%velocity(1) = bodies(idx_b)%velocity(1) + delta_b(1)
-                        !$omp atomic update
-                        bodies(idx_b)%velocity(2) = bodies(idx_b)%velocity(2) + delta_b(2)
-                        !$omp atomic update
-                        bodies(idx_b)%velocity(3) = bodies(idx_b)%velocity(3) + delta_b(3)
-
-                        ! ДОБАВЛЕНО: Coulomb-трение. rel_vel — ТОТ ЖЕ,
-                        ! что использовался для normal impulse выше (не
-                        ! пересчитываем после atomic-записи — та же
-                        ! Якоби-подобная схема, что и у всей остальной
-                        ! функции). impulse — уже посчитанный нормальный
-                        ! импульс ЭТОЙ итерации, используется как граница
-                        ! конуса трения (mu * |impulse|), без отдельного
-                        ! накопителя за весь шаг.
-                        call compute_tangent_basis(contacts(i)%normal, t1, t2)
-                        vt1 = rel_vel(1)*t1(1) + rel_vel(2)*t1(2) + rel_vel(3)*t1(3)
-                        vt2 = rel_vel(1)*t2(1) + rel_vel(2)*t2(2) + rel_vel(3)*t2(3)
-                        mu = (bodies(idx_a)%friction + bodies(idx_b)%friction) * 0.5
-
-                        jt1 = -vt1 / inv_mass_sum
-                        jt2 = -vt2 / inv_mass_sum
-                        max_friction = mu * abs(impulse)
-                        jt1 = max(-max_friction, min(max_friction, jt1))
-                        jt2 = max(-max_friction, min(max_friction, jt2))
-
-                        delta_a_t = (t1*jt1 + t2*jt2) * bodies(idx_a)%inv_mass
-                        delta_b_t = (t1*jt1 + t2*jt2) * bodies(idx_b)%inv_mass
-
-                        !$omp atomic update
-                        bodies(idx_a)%velocity(1) = bodies(idx_a)%velocity(1) - delta_a_t(1)
-                        !$omp atomic update
-                        bodies(idx_a)%velocity(2) = bodies(idx_a)%velocity(2) - delta_a_t(2)
-                        !$omp atomic update
-                        bodies(idx_a)%velocity(3) = bodies(idx_a)%velocity(3) - delta_a_t(3)
-
-                        !$omp atomic update
-                        bodies(idx_b)%velocity(1) = bodies(idx_b)%velocity(1) + delta_b_t(1)
-                        !$omp atomic update
-                        bodies(idx_b)%velocity(2) = bodies(idx_b)%velocity(2) + delta_b_t(2)
-                        !$omp atomic update
-                        bodies(idx_b)%velocity(3) = bodies(idx_b)%velocity(3) + delta_b_t(3)
-
-                        ! Диагностика (см. комментарий у объявления
-                        ! переменных выше) — безопасно без atomic: в
-                        ! пределах одной итерации `iter` каждый индекс `i`
-                        ! обрабатывается ровно одним потоком, следующая
-                        ! итерация начинается только после omp-барьера в
-                        ! конце текущей.
-                        contacts(i)%tangent1 = t1
-                        contacts(i)%tangent2 = t2
-                        contacts(i)%friction_impulse(1) = contacts(i)%friction_impulse(1) + jt1
-                        contacts(i)%friction_impulse(2) = contacts(i)%friction_impulse(2) + jt2
+                inv_mass_sum = bodies(idx_a)%inv_mass + bodies(idx_b)%inv_mass
+                delta_normal = target_normal_velocities(i) - vel_normal
+                if (abs(delta_normal) > VELOCITY_TOLERANCE) then
+                    if (.not. normal_mass_ready(i)) then
+                        normal_effective_masses(i) = contact_mass_entry(bodies(idx_a), bodies(idx_b), &
+                                r_a, r_b, contacts(i)%normal, contacts(i)%normal)
+                        normal_mass_ready(i) = .true.
+                    end if
+                    effective_mass = normal_effective_masses(i)
+                    if (effective_mass > 1.0e-8_c_float) then
+                        delta_normal = delta_normal / effective_mass
+                        new_normal = max(0.0_c_float, normal_impulses(i) + delta_normal)
+                        delta_normal = new_normal - normal_impulses(i)
+                        normal_impulses(i) = new_normal
+                        if (abs(delta_normal) > 0.0_c_float) then
+                            call apply_pair_impulse(bodies(idx_a), bodies(idx_b), r_a, r_b, &
+                                    contacts(i)%normal * delta_normal)
+                            iteration_changed = .true.
+                        end if
                     end if
                 end if
 
-                ! ИСПРАВЛЕНО (найдено при подготовке friction_test.rs —
-                ! позиционная коррекция ниже использует `contacts(i)%
-                ! penetration`, посчитанный ОДИН раз в narrow phase ДО
-                ! входа в этот `do iter = 1, iterations` цикл, и НИКОГДА не
-                ! уменьшается между итерациями. Раньше этот блок выполнялся
-                ! на КАЖДОЙ из `iterations` (по умолчанию 8) итераций —
-                ! то есть тела расталкивались на 8-КРАТНУЮ глубину
-                ! проникновения за один вызов `solve_contacts_vectorized`
-                ! вместо одной. На практике это означало, что любой контакт
-                ! почти сразу выталкивался далеко за пределы реального
-                ! касания (проверено: сфера, стартовавшая с перекрытием
-                ! 0.05, за один кадр улетала на +0.4 по позиции и переставала
-                ! касаться пола) — контакт "живёт" фактически один кадр,
-                ! чего недостаточно даже чтобы трение (которое зависит от
-                ! ПРОДОЛЖАЮЩЕГОСЯ контакта) успело сработать. Теперь
-                ! позиционная коррекция применяется РОВНО ОДИН раз за вызов
-                ! (на последней итерации) — та же, уже верная, доля
-                ! пропорционально inv_mass (см. комментарий про
-                ! total_inv_mass_pos ниже), просто не размноженная 8 раз.
-                if (iter == iterations) then
-                    ! ИСПРАВЛЕНО (см. комментарий выше): доля коррекции
-                    ! пропорциональна inv_mass, а не жёстко 50/50. Если оба
-                    ! тела статичны — сюда вообще не попадаем (ранний
-                    ! `cycle` в начале цикла), поэтому total_inv_mass_pos > 0
-                    ! гарантированно, кроме вырожденного случая inv_mass=0 у
-                    ! обоих (не должно происходить при нормальной настройке
-                    ! сцены) — на этот случай доли явно обнуляются, вместо
-                    ! деления на 0.
-                    total_inv_mass_pos = bodies(idx_a)%inv_mass + bodies(idx_b)%inv_mass
-                    if (total_inv_mass_pos > 0.0) then
-                        share_a_pos = bodies(idx_a)%inv_mass / total_inv_mass_pos
-                        share_b_pos = bodies(idx_b)%inv_mass / total_inv_mass_pos
-                    else
-                        share_a_pos = 0.0
-                        share_b_pos = 0.0
-                    end if
-
-                    if (bodies(idx_a)%is_static == 0) then
-                        correction = contacts(i)%normal * (contacts(i)%penetration * share_a_pos)
-                        !$omp atomic update
-                        bodies(idx_a)%position(1) = bodies(idx_a)%position(1) - correction(1)
-                        !$omp atomic update
-                        bodies(idx_a)%position(2) = bodies(idx_a)%position(2) - correction(2)
-                        !$omp atomic update
-                        bodies(idx_a)%position(3) = bodies(idx_a)%position(3) - correction(3)
-                    end if
-                    if (bodies(idx_b)%is_static == 0) then
-                        correction = contacts(i)%normal * (contacts(i)%penetration * share_b_pos)
-                        !$omp atomic update
-                        bodies(idx_b)%position(1) = bodies(idx_b)%position(1) + correction(1)
-                        !$omp atomic update
-                        bodies(idx_b)%position(2) = bodies(idx_b)%position(2) + correction(2)
-                        !$omp atomic update
-                        bodies(idx_b)%position(3) = bodies(idx_b)%position(3) + correction(3)
+                if (normal_impulses(i) > 0.0_c_float .and. inv_mass_sum > 0.0_c_float) then
+                    rel_vel = contact_point_velocity(bodies(idx_b), r_b) &
+                            - contact_point_velocity(bodies(idx_a), r_a)
+                    t1 = contacts(i)%tangent1
+                    t2 = contacts(i)%tangent2
+                    v1 = dot_product(rel_vel, t1)
+                    v2 = dot_product(rel_vel, t2)
+                    if (abs(v1) + abs(v2) > VELOCITY_TOLERANCE) then
+                        if (.not. tangent_mass_ready(i)) then
+                            tangent_k11(i) = contact_mass_entry(bodies(idx_a), bodies(idx_b), r_a, r_b, t1, t1)
+                            tangent_k12(i) = contact_mass_entry(bodies(idx_a), bodies(idx_b), r_a, r_b, t1, t2)
+                            tangent_k22(i) = contact_mass_entry(bodies(idx_a), bodies(idx_b), r_a, r_b, t2, t2)
+                            tangent_mass_ready(i) = .true.
+                        end if
+                        k11 = tangent_k11(i)
+                        k12 = tangent_k12(i)
+                        k22 = tangent_k22(i)
+                        determinant = k11*k22 - k12*k12
+                        if (determinant > 1.0e-10_c_float) then
+                            jt1 = (-k22*v1 + k12*v2) / determinant
+                            jt2 = ( k12*v1 - k11*v2) / determinant
+                            mu = max(0.0_c_float, (bodies(idx_a)%friction &
+                                    + bodies(idx_b)%friction) * 0.5_c_float)
+                            max_friction = mu * normal_impulses(i)
+                            delta_t1 = jt1
+                            delta_t2 = jt2
+                            jt1 = contacts(i)%friction_impulse(1) + delta_t1
+                            jt2 = contacts(i)%friction_impulse(2) + delta_t2
+                            tangent_speed = sqrt(jt1*jt1 + jt2*jt2)
+                            if (tangent_speed > max_friction .and. tangent_speed > 1.0e-8_c_float) then
+                                jt1 = jt1 * max_friction / tangent_speed
+                                jt2 = jt2 * max_friction / tangent_speed
+                            end if
+                            delta_t1 = jt1 - contacts(i)%friction_impulse(1)
+                            delta_t2 = jt2 - contacts(i)%friction_impulse(2)
+                            contacts(i)%friction_impulse = [jt1, jt2]
+                            j_t = t1*delta_t1 + t2*delta_t2
+                            if (any(abs(j_t) > 0.0_c_float)) then
+                                call apply_pair_impulse(bodies(idx_a), bodies(idx_b), r_a, r_b, j_t)
+                                iteration_changed = .true.
+                            end if
+                        end if
                     end if
                 end if
+
             end do
-            !$omp end parallel do
+            if (.not. iteration_changed) exit
+        end do
+
+        ! Position correction is not an iterative velocity constraint. Keep
+        ! it in a separate pass so moving one contact cannot change the lever
+        ! arms or point velocities of contacts later in the final PGS pass.
+        do i = 1, n_contacts
+            if (.not. valid_contact(i)) cycle
+            idx_a = contacts(i)%body_a + 1
+            idx_b = contacts(i)%body_b + 1
+            call correct_contact_position_pair(bodies(idx_a), bodies(idx_b), &
+                    contacts(i)%normal, contacts(i)%penetration, contacts(i)%point)
         end do
     end subroutine solve_contacts_vectorized
 
@@ -445,8 +446,9 @@ contains
     end subroutine update_aabb_vectorized
 
     ! ===================================================================
-    ! RESOLVE PENETRATION (FAST POSITION CORRECTION) — та же гонка, что
-    ! и в solve_contacts_vectorized, тот же фикс через atomic update.
+    ! PARALLEL PENETRATION CORRECTION. Contacts use frozen penetrations,
+    ! so their positional corrections can be summed concurrently; atomic
+    ! component updates protect bodies touched by several contacts.
     ! ===================================================================
     subroutine resolve_penetration_batch(bodies, contacts, n_contacts) &
             bind(c, name="resolve_penetration_batch")
@@ -506,6 +508,35 @@ contains
     ! порога, таймер накапливается, и по истечении `sleep_time` тело
     ! реально засыпает. Как только тело снова начинает двигаться — таймер
     ! сбрасывается и is_asleep гарантированно снимается.
+    subroutine update_one_sleep_state(body, sleep_timer, dt, sleep_threshold, sleep_time)
+        implicit none
+        type(rigid_body_c), intent(inout) :: body
+        real(c_float), intent(inout) :: sleep_timer
+        real(c_float), intent(in) :: dt, sleep_threshold, sleep_time
+        real(c_float) :: linear_speed_sq, angular_speed_sq
+
+        if (body%is_static == 1) return
+        linear_speed_sq = body%velocity(1)**2 + body%velocity(2)**2 + body%velocity(3)**2
+        angular_speed_sq = body%angular_velocity(1)**2 + body%angular_velocity(2)**2 + &
+                body%angular_velocity(3)**2
+        if (linear_speed_sq < sleep_threshold .and. angular_speed_sq < sleep_threshold) then
+            sleep_timer = min(max(0.0_c_float, sleep_time), sleep_timer + max(0.0_c_float, dt))
+            if (sleep_timer >= sleep_time) then
+                body%is_asleep = 1
+                ! Sleeping is a deliberate low-energy cutoff. Clear the
+                ! residual sub-threshold motion so a later wake does not
+                ! resume stale drift or spin that the integrator skipped.
+                body%velocity = 0.0_c_float
+                body%angular_velocity = 0.0_c_float
+                body%acceleration = 0.0_c_float
+                body%angular_acceleration = 0.0_c_float
+            end if
+        else
+            sleep_timer = 0.0
+            body%is_asleep = 0
+        end if
+    end subroutine update_one_sleep_state
+
     subroutine update_sleep_state(bodies, n, dt, sleep_threshold, sleep_time, sleep_timers) &
             bind(c, name="update_sleep_state")
         use, intrinsic :: iso_c_binding
@@ -516,7 +547,6 @@ contains
         real(c_float), intent(inout) :: sleep_timers(n)
 
         integer :: i
-        real(c_float) :: linear_speed_sq, angular_speed_sq
 
         ! Безопасно параллелить: каждая итерация трогает только bodies(i)
         ! и sleep_timers(i) — своих, без пересечений с другими i.
@@ -536,30 +566,21 @@ contains
         ! статики навсегда, интеграция для них и так пропускается отдельной
         ! проверкой is_static в integrate_bodies/batch_integrate, а broad
         ! phase продолжает их видеть.
-        !$omp parallel do private(i, linear_speed_sq, angular_speed_sq)
-        do i = 1, n
-            if (bodies(i)%is_static == 1) then
-                cycle
-            end if
-
-            linear_speed_sq = bodies(i)%velocity(1)**2 + &
-                    bodies(i)%velocity(2)**2 + &
-                    bodies(i)%velocity(3)**2
-            angular_speed_sq = bodies(i)%angular_velocity(1)**2 + &
-                    bodies(i)%angular_velocity(2)**2 + &
-                    bodies(i)%angular_velocity(3)**2
-
-            if (linear_speed_sq < sleep_threshold .and. angular_speed_sq < sleep_threshold) then
-                sleep_timers(i) = sleep_timers(i) + dt
-                if (sleep_timers(i) >= sleep_time) then
-                    bodies(i)%is_asleep = 1
-                end if
-            else
-                sleep_timers(i) = 0.0
-                bodies(i)%is_asleep = 0
-            end if
-        end do
-        !$omp end parallel do
+        ! Building an OpenMP team costs more than this loop for small scenes
+        ! and was the source of multi-millisecond frame spikes with only a
+        ! handful of bodies. Keep the work parallel only once there is enough
+        ! independent body state to amortize that overhead.
+        if (n >= 512) then
+            !$omp parallel do private(i)
+            do i = 1, n
+                call update_one_sleep_state(bodies(i), sleep_timers(i), dt, sleep_threshold, sleep_time)
+            end do
+            !$omp end parallel do
+        else
+            do i = 1, n
+                call update_one_sleep_state(bodies(i), sleep_timers(i), dt, sleep_threshold, sleep_time)
+            end do
+        end if
     end subroutine update_sleep_state
 
     ! ===================================================================

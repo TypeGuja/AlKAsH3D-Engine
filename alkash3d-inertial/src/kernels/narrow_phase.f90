@@ -63,12 +63,21 @@ contains
             return  ! не пересекаются
         end if
 
-        dist = sqrt(max(dist_sq, MIN_DISTANCE))
-        inv_dist = 1.0 / dist
+        dist = sqrt(dist_sq)
+        if (dist < MIN_DISTANCE) then
+            ! Совпавшие центры не задают единственное физическое
+            ! направление нормали. Стабильная ось X даёт ненулевой
+            ! контакт вместо нулевого вектора, с которым солвер не мог
+            ! раздвинуть тела и удалить их взаимное проникновение.
+            contact%normal = [1.0_c_float, 0.0_c_float, 0.0_c_float]
+        else
+            inv_dist = 1.0_c_float / dist
+            contact%normal = delta * inv_dist
+        end if
 
         collides = 1
-        ! Нормаль — от A к B, НОРМИРОВАННАЯ (раньше была не нормирована).
-        contact%normal = delta * inv_dist
+        ! Нормаль — от A к B, НОРМИРОВАННАЯ (в совпавших центрах —
+        ! стабильный fallback выше).
         ! Настоящая глубина проникновения (раньше — константа 0.5).
         contact%penetration = radius_sum - dist
         ! Точка контакта — на поверхности сферы A вдоль нормали к B.
@@ -122,18 +131,21 @@ contains
         overlap = (ra + rb) - dist
     end function overlap_on_axis
 
-    ! Вершина коробки, максимально "выступающая" в направлении `dir` —
-    ! приближение точки контакта (не честный клиппинг граней, см. шапку
-    ! `narrow_phase_box_box`).
+    ! Опорная точка коробки в направлении `dir`. Для локальной оси,
+    ! перпендикулярной направлению контакта, выбирается середина грани,
+    ! а не произвольный её край/вершина: иначе ровный контакт граней
+    ! создаёт искусственный рычаг и раскручивает коробки.
     pure function box_support_point(center, axes, he, dir) result(pt)
         real(c_float), intent(in) :: center(3), axes(3,3), he(3), dir(3)
         real(c_float) :: pt(3)
+        real(c_float) :: projection
         integer :: k
         pt = center
         do k = 1, 3
-            if (dot3_nb(axes(:,k), dir) >= 0.0) then
+            projection = dot3_nb(axes(:,k), dir)
+            if (projection > 1.0e-6_c_float) then
                 pt = pt + axes(:,k) * he(k)
-            else
+            else if (projection < -1.0e-6_c_float) then
                 pt = pt - axes(:,k) * he(k)
             end if
         end do
@@ -149,7 +161,9 @@ contains
 
         real(c_float) :: axes_a(3,3), axes_b(3,3), center_delta(3)
         real(c_float) :: min_overlap, overlap, axis(3), best_normal(3), axis_len
-        integer :: i, j
+        real(c_float) :: reference_axes(3,3), tangent(3), radius_a, radius_b
+        real(c_float) :: center_a_t, center_b_t, lower, upper, overlap_center
+        integer :: i, j, best_face_owner, best_face_axis
 
         collides = 0
         contact%body_a = 0
@@ -170,6 +184,8 @@ contains
 
         min_overlap = huge(1.0_c_float)
         best_normal = [0.0, 0.0, 0.0]
+        best_face_owner = 0
+        best_face_axis = 0
 
         ! 3 оси граней A + 3 оси граней B.
         do i = 1, 3
@@ -178,6 +194,8 @@ contains
             if (overlap < min_overlap) then
                 min_overlap = overlap
                 best_normal = axes_a(:,i)
+                best_face_owner = 1
+                best_face_axis = i
             end if
 
             overlap = overlap_on_axis(axes_b(:,i), axes_a, body_a%half_extents, axes_b, body_b%half_extents, center_delta)
@@ -185,6 +203,8 @@ contains
             if (overlap < min_overlap) then
                 min_overlap = overlap
                 best_normal = axes_b(:,i)
+                best_face_owner = 2
+                best_face_axis = i
             end if
         end do
 
@@ -201,6 +221,8 @@ contains
                 if (overlap < min_overlap) then
                     min_overlap = overlap
                     best_normal = axis
+                    best_face_owner = 0
+                    best_face_axis = 0
                 end if
             end do
         end do
@@ -216,6 +238,37 @@ contains
         contact%point = 0.5 * ( &
                 box_support_point(body_a%position, axes_a, body_a%half_extents, best_normal) + &
                 box_support_point(body_b%position, axes_b, body_b%half_extents, -best_normal))
+
+        ! A support-point midpoint can lie outside the actual overlap when
+        ! the boxes have different widths. For face contacts, move its two
+        ! tangential coordinates to the centres of the intersecting
+        ! projection intervals, avoiding artificial edge lever arms.
+        if (best_face_owner /= 0) then
+            if (best_face_owner == 1) then
+                reference_axes = axes_a
+            else
+                reference_axes = axes_b
+            end if
+            do i = 1, 3
+                if (i == best_face_axis) cycle
+                tangent = reference_axes(:,i)
+                radius_a = 0.0_c_float
+                radius_b = 0.0_c_float
+                do j = 1, 3
+                    radius_a = radius_a + abs(dot3_nb(tangent, axes_a(:,j))) * body_a%half_extents(j)
+                    radius_b = radius_b + abs(dot3_nb(tangent, axes_b(:,j))) * body_b%half_extents(j)
+                end do
+                center_a_t = dot3_nb(body_a%position, tangent)
+                center_b_t = dot3_nb(body_b%position, tangent)
+                lower = max(center_a_t - radius_a, center_b_t - radius_b)
+                upper = min(center_a_t + radius_a, center_b_t + radius_b)
+                if (upper >= lower) then
+                    overlap_center = 0.5_c_float * (lower + upper)
+                    contact%point = contact%point + tangent * &
+                            (overlap_center - dot3_nb(contact%point, tangent))
+                end if
+            end do
+        end if
     end function narrow_phase_box_box
 
     ! ===================================================================
@@ -286,12 +339,15 @@ contains
             if (dx <= dy .and. dx <= dz) then
                 normal_local = [sign(1.0_c_float, local_rel(1)), 0.0_c_float, 0.0_c_float]
                 penetration = dx + sphere_body%radius
+                clamped(1) = normal_local(1) * box_body%half_extents(1)
             else if (dy <= dz) then
                 normal_local = [0.0_c_float, sign(1.0_c_float, local_rel(2)), 0.0_c_float]
                 penetration = dy + sphere_body%radius
+                clamped(2) = normal_local(2) * box_body%half_extents(2)
             else
                 normal_local = [0.0_c_float, 0.0_c_float, sign(1.0_c_float, local_rel(3))]
                 penetration = dz + sphere_body%radius
+                clamped(3) = normal_local(3) * box_body%half_extents(3)
             end if
         else
             dist = sqrt(dist_sq)
@@ -376,7 +432,7 @@ contains
         real(c_float), intent(in) :: p1(3), q1(3), p2(3), q2(3)
         real(c_float), intent(out) :: c1(3), c2(3)
         real(c_float) :: d1(3), d2(3), r(3)
-        real(c_float) :: a, e, f, s, t, c, b, denom
+        real(c_float) :: a, e, f, s, t, c, b, denom, proj0, proj1, overlap_lo, overlap_hi
         real(c_float), parameter :: SEG_EPS = 1.0e-8
 
         d1 = q1 - p1
@@ -402,7 +458,22 @@ contains
                 if (denom > SEG_EPS) then
                     s = max(0.0_c_float, min(1.0_c_float, (b * f - c * e) / denom))
                 else
-                    s = 0.0 ! отрезки почти параллельны — s=0 честная точка старта, t ниже подберётся под неё
+                    ! У параллельных отрезков расстояние может быть одинаковым
+                    ! на целом интервале. Выбор `s=0` ставил контакт на краю
+                    ! обоих цилиндров и создавал искусственный момент при
+                    ! центральном ударе. Берём середину общей проекции, если
+                    ! сегменты перекрываются, иначе ближайший конец.
+                    proj0 = dot3_nb(p2 - p1, d1) / a
+                    proj1 = dot3_nb(q2 - p1, d1) / a
+                    overlap_lo = max(0.0_c_float, min(proj0, proj1))
+                    overlap_hi = min(1.0_c_float, max(proj0, proj1))
+                    if (overlap_lo <= overlap_hi) then
+                        s = 0.5_c_float * (overlap_lo + overlap_hi)
+                    else if (overlap_hi < 0.0_c_float) then
+                        s = 0.0_c_float
+                    else
+                        s = 1.0_c_float
+                    end if
                 end if
                 t = (b * s + f) / e
                 if (t < 0.0) then
@@ -555,14 +626,17 @@ contains
         integer(c_int) :: collides
 
         type(rigid_body_c) :: cap_body, box_body
-        logical :: cap_is_a
+        logical :: cap_is_a, inside_case
         real(c_float) :: p0(3), p1(3), lo, hi, m1, m2, d1, d2, t_best
         real(c_float) :: seg_point(3), local_p(3), clamped_local(3), box_point(3)
-        real(c_float) :: delta(3), dist, inv_dist, normal_world(3), penetration
-        real(c_float) :: dx, dy, dz, face_dist
-        integer :: iter
+        real(c_float) :: box_local_center(3), box_local_axis(3), cap_axis_world(3)
+        real(c_float) :: cap_support(3), candidate_exit, best_exit, cap_extent, face_sign
+        real(c_float) :: delta(3), dist, inv_dist, normal_local(3), normal_world(3), penetration
+        real(c_float) :: cap_axis_offset
+        integer :: iter, face_axis
 
         collides = 0
+        inside_case = .false.
         contact%body_a = 0; contact%body_b = 0
         contact%normal = [0.0, 0.0, 0.0]; contact%penetration = 0.0; contact%point = [0.0, 0.0, 0.0]
 
@@ -588,7 +662,16 @@ contains
             m2 = hi - (hi - lo) / 3.0
             d1 = dist_sq_point_box(p0 + (p1 - p0) * m1, box_body%position, box_body%orientation, box_body%half_extents)
             d2 = dist_sq_point_box(p0 + (p1 - p0) * m2, box_body%position, box_body%orientation, box_body%half_extents)
-            if (d1 < d2) then
+            ! На плоском минимуме (например, цилиндрическая часть
+            ! вертикальной капсулы скользит вдоль грани коробки) расстояние
+            ! одинаково для целого интервала. Обычная ветка `else` при
+            ! равенстве сдвигала поиск к одному концу капсулы и создавала
+            ! искусственный рычаг/крутящий импульс. При практически равных
+            ! значениях сжимаем интервал симметрично, выбирая его середину.
+            if (abs(d1 - d2) <= 1.0e-7_c_float * max(1.0_c_float, abs(d1), abs(d2))) then
+                lo = m1
+                hi = m2
+            else if (d1 < d2) then
                 hi = m2
             else
                 lo = m1
@@ -603,30 +686,49 @@ contains
         dist = sqrt(dot3_nb(delta, delta))
 
         if (dist < 1.0e-6) then
-            ! Ближайшая точка сегмента УЖЕ внутри коробки (сегмент
-            ! "телепортом" провалился внутрь за один слишком быстрый кадр)
-            ! — тот же приём, что и глубокое проникновение в
-            ! `narrow_phase_box_sphere`: выталкиваем по оси наименьшего
-            ! проникновения относительно 6 граней.
-            dx = box_body%half_extents(1) - abs(local_p(1))
-            dy = box_body%half_extents(2) - abs(local_p(2))
-            dz = box_body%half_extents(3) - abs(local_p(3))
-            if (dx <= dy .and. dx <= dz) then
-                face_dist = dx
-                normal_world = rotate_vec_by_quat([sign(1.0_c_float, local_p(1)), 0.0_c_float, 0.0_c_float], box_body%orientation)
-            else if (dy <= dz) then
-                face_dist = dy
-                normal_world = rotate_vec_by_quat([0.0_c_float, sign(1.0_c_float, local_p(2)), 0.0_c_float], box_body%orientation)
-            else
-                face_dist = dz
-                normal_world = rotate_vec_by_quat([0.0_c_float, 0.0_c_float, sign(1.0_c_float, local_p(3))], box_body%orientation)
+            inside_case = .true.
+            ! Eject the complete capsule along the shallowest of the six
+            ! box face directions. The capsule's projected half extent is
+            ! radius + half-height * |axis dot face-normal|; testing only
+            ! the selected centre-line point can choose the wrong face for
+            ! a tilted or long capsule.
+            box_local_center = rotate_vec_by_quat(cap_body%position - box_body%position, &
+                    quat_conjugate(box_body%orientation))
+            cap_axis_world = rotate_vec_by_quat([0.0_c_float, 1.0_c_float, 0.0_c_float], &
+                    cap_body%orientation)
+            box_local_axis = rotate_vec_by_quat(cap_axis_world, quat_conjugate(box_body%orientation))
+            best_exit = huge(1.0_c_float)
+            face_axis = 1
+            face_sign = 1.0_c_float
+            do iter = 1, 3
+                cap_extent = cap_body%radius + cap_body%half_extents(1) * abs(box_local_axis(iter))
+                candidate_exit = box_body%half_extents(iter) + cap_extent - box_local_center(iter)
+                if (candidate_exit < best_exit) then
+                    best_exit = candidate_exit
+                    face_axis = iter
+                    face_sign = 1.0_c_float
+                end if
+                candidate_exit = box_body%half_extents(iter) + cap_extent + box_local_center(iter)
+                if (candidate_exit < best_exit) then
+                    best_exit = candidate_exit
+                    face_axis = iter
+                    face_sign = -1.0_c_float
+                end if
+            end do
+
+            normal_local = [0.0_c_float, 0.0_c_float, 0.0_c_float]
+            normal_local(face_axis) = face_sign
+            normal_world = rotate_vec_by_quat(normal_local, box_body%orientation)
+            clamped_local = closest_point_on_box_local(box_local_center, box_body%half_extents)
+            clamped_local(face_axis) = face_sign * box_body%half_extents(face_axis)
+            box_point = box_body%position + rotate_vec_by_quat(clamped_local, box_body%orientation)
+            penetration = best_exit
+            cap_axis_offset = 0.0_c_float
+            if (abs(cap_body%half_extents(1)) > 1.0e-8_c_float) then
+                cap_axis_offset = sign(cap_body%half_extents(1), dot3_nb(cap_axis_world, normal_world))
             end if
-            ! Та же формула, что у аналогичного случая в
-            ! `narrow_phase_box_sphere` — расстояние до ближайшей грани ПЛЮС
-            ! радиус, а не просто радиус (иначе занижаем глубину
-            ! проникновения для сегмента, ушедшего далеко за грань).
-            penetration = face_dist + cap_body%radius
-            box_point = seg_point ! точка контакта приближённо — сама точка сегмента
+            cap_support = cap_body%position + cap_axis_world * cap_axis_offset + &
+                    normal_world * cap_body%radius
         else
             if (dist >= cap_body%radius) return ! честно не пересекаются
             inv_dist = 1.0 / dist
@@ -636,7 +738,11 @@ contains
         end if
 
         collides = 1
-        contact%point = 0.5 * (box_point + (seg_point - normal_world * cap_body%radius))
+        if (inside_case) then
+            contact%point = 0.5_c_float * (box_point + cap_support)
+        else
+            contact%point = 0.5 * (box_point + (seg_point - normal_world * cap_body%radius))
+        end if
         contact%penetration = penetration
         ! normal_world сейчас "от коробки к капсуле" — контракт "от A к B".
         if (cap_is_a) then
@@ -663,4 +769,24 @@ contains
         axis_y = rotate_vec_by_quat([0.0_c_float, 1.0_c_float, 0.0_c_float], orientation)
         r = abs(half_height * dot3_nb(axis_y, normal)) + radius
     end function capsule_effective_radius
-end module narrow_phase_mod
+
+    ! Point-mass contact with a stationary plane. normal must be unit length.
+    ! Coulomb friction cannot exceed mu times the normal impulse.
+    subroutine plane_contact_velocity(velocity, normal, restitution, friction) &
+            bind(c, name='plane_contact_velocity')
+        real(c_float), intent(inout) :: velocity(3)
+        real(c_float), intent(in) :: normal(3)
+        real(c_float), value :: restitution, friction
+        real(c_float) :: normal_speed, delta_normal, tangent(3), tangent_speed, reduction
+        normal_speed = dot_product(velocity, normal)
+        if (normal_speed >= 0.0_c_float) return
+        delta_normal = -(1.0_c_float + max(0.0_c_float, min(1.0_c_float, restitution))) * normal_speed
+        tangent = velocity - normal_speed * normal
+        tangent_speed = sqrt(dot_product(tangent, tangent))
+        velocity = velocity + delta_normal * normal
+        if (tangent_speed > 0.0_c_float) then
+            reduction = min(tangent_speed, max(0.0_c_float, friction) * delta_normal)
+            velocity = velocity - tangent * (reduction / tangent_speed)
+        end if
+    end subroutine plane_contact_velocity
+ end module narrow_phase_mod

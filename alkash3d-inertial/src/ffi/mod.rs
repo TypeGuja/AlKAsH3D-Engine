@@ -3,6 +3,246 @@
 
 use std::ffi::c_void;
 
+/// C-совместимое состояние газоразрядной лампы. Температура газа — K,
+/// возбуждение хранит энергию в J, электрический ток — A.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DischargeLampState {
+    pub powered: i32,
+    pub ignited: i32,
+    pub electron_density: f32,
+    pub excitation: [f32; 3],
+    pub gas_temperature: f32,
+    pub arc_current: f32,
+    pub ballast_current: f32,
+    pub restrike_remaining: f32,
+    pub phase: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+/// Phenomenological 0D lamp model. Pressure atm, volume L, temperature K,
+/// thermal capacity J/K, cooling W/K, and response rates 1/s. The kernel
+/// treats supply_voltage * arc_current as power absorbed by the lamp node;
+/// it does not split arc-tube power from external ballast losses.
+pub struct DischargeLampParams {
+    pub supply_voltage: f32, pub nominal_current: f32, pub gas_pressure: f32, pub volume_l: f32,
+    pub ambient_temperature: f32, pub thermal_mass: f32, pub cooling_rate: f32, pub ballast_response: f32,
+    pub ignition_field: f32, pub restrike_seconds: f32, pub visible_efficiency: f32, pub flicker_strength: f32,
+    /// Three nonnegative linear-sRGB color hints, one per emission band.
+    /// Each triplet is normalized by the kernel; its magnitude is not power.
+    pub line_rgb: [f32; 9],
+}
+
+impl Default for DischargeLampParams {
+    fn default() -> Self { Self {
+        supply_voltage: 230.0, nominal_current: 0.43, gas_pressure: 1.0, volume_l: 0.8,
+        ambient_temperature: 293.15, thermal_mass: 35.0, cooling_rate: 0.75, ballast_response: 9.0,
+        ignition_field: 170.0, restrike_seconds: 0.12, visible_efficiency: 0.24, flicker_strength: 0.025,
+        line_rgb: [0.25,0.35,1.0, 0.35,0.80,1.0, 0.90,0.95,1.0],
+    }}
+}
+
+/// Versioned discharge parameters with explicit lamp arc voltage. The legacy
+/// fields keep their original C layout inside `base`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DischargeLampParamsV2 {
+    pub base: DischargeLampParams,
+    pub arc_voltage: f32,
+    pub ballast_efficiency: f32,
+}
+
+impl Default for DischargeLampParamsV2 {
+    fn default() -> Self { Self { base: DischargeLampParams::default(), arc_voltage: 90.0, ballast_efficiency: 0.90 } }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DischargeLampOutputV2 {
+    pub base: DischargeLampOutput,
+    pub input_power_w: f32,
+    pub ballast_loss_w: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DischargeLampOutput {
+    pub rgb: [f32; 3], pub line_power: [f32; 3], pub visible_intensity: f32,
+    pub radiant_power: f32, pub electrical_power: f32, pub arc_current: f32,
+    pub gas_temperature: f32, pub flicker: f32, pub ignited: i32,
+}
+
+/// Two-level neutral-sodium photon model; upper populations are m^-3.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SodiumPhotonState {
+    pub upper_density_m3: [f32; 2],
+}
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SodiumPhotonParams {
+    pub electron_temperature_ev: f32,
+    pub electron_density_m3: f32,
+    pub sodium_density_m3: f32,
+    pub volume_m3: f32,
+    pub escape_probability: f32,
+}
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SodiumPhotonOutput {
+    pub rgb: [f32; 3],
+    pub line_power_w: [f32; 2],
+    pub photon_rate_s: [f32; 2],
+    pub upper_density_m3: [f32; 2],
+    pub visible_flux_lm: f32,
+    pub radiant_power_w: f32,
+    pub electron_energy_loss_w: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AntoineMassTransferParams {
+    pub a: f32,
+    pub b: f32,
+    pub c_k: f32,
+    pub minimum_k: f32,
+    pub maximum_k: f32,
+    pub molar_mass_kg_mol: f32,
+    pub surface_area_m2: f32,
+    pub mass_transfer_coefficient_m_s: f32,
+    pub latent_heat_j_kg: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AntoineMassTransferStefanParams {
+    pub base: AntoineMassTransferParams,
+    pub total_pressure_pa: f32,
+    pub carrier_molar_mass_kg_mol: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AntoineMassTransferOutput {
+    pub saturation_pressure_pa: f32,
+    pub transferred_mass_kg: f32,
+    pub latent_energy_j: f32,
+}
+
+/// Spectral photometry; RGB is normalized linear sRGB.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SpectralLightOutput {
+    pub rgb: [f32; 3],
+    pub luminous_flux_lm: f32,
+    pub radiant_power_w: f32,
+}
+
+/// Tungsten filament lamp. Temperatures are K, power W, area m², and
+/// thermal capacity J/K.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct IncandescentLampParams {
+    pub voltage: f32,
+    pub rated_power: f32,
+    pub ambient_temperature: f32,
+    pub rated_filament_temperature: f32,
+    pub thermal_capacity: f32,
+    pub surface_area: f32,
+    pub emissivity: f32,
+    pub convection_htc: f32,
+    pub source_resistance: f32,
+}
+impl Default for IncandescentLampParams {
+    fn default() -> Self { Self {
+        voltage: 230.0, rated_power: 60.0, ambient_temperature: 293.15,
+        rated_filament_temperature: 2800.0, thermal_capacity: 0.01,
+        surface_area: 5.0e-5, emissivity: 0.34, convection_htc: 0.0, source_resistance: 0.5,
+    } }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IncandescentLampState {
+    pub powered: i32,
+    pub filament_temperature: f32,
+    pub current: f32,
+    pub resistance: f32,
+    pub electrical_power: f32,
+}
+
+/// Constant-current LED with a single junction-temperature state.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct LedLampParams {
+    pub supply_voltage: f32,
+    pub drive_current: f32,
+    pub forward_voltage: f32,
+    pub ambient_temperature: f32,
+    pub thermal_capacity: f32,
+    pub thermal_resistance: f32,
+    pub radiant_efficiency: f32,
+    pub luminous_efficacy: f32,
+    pub reference_temperature: f32,
+    pub flux_temp_coefficient: f32,
+    pub voltage_temp_coefficient: f32,
+    pub rgb: [f32; 3],
+    pub rgb_temp_coefficient: [f32; 3],
+}
+impl Default for LedLampParams {
+    fn default() -> Self { Self {
+        supply_voltage: 12.0, drive_current: 0.35, forward_voltage: 3.0,
+        ambient_temperature: 293.15, thermal_capacity: 0.03, thermal_resistance: 20.0,
+        radiant_efficiency: 0.35, luminous_efficacy: 300.0, reference_temperature: 298.15,
+        flux_temp_coefficient: -0.0015, voltage_temp_coefficient: -0.002,
+        rgb: [1.0, 1.0, 1.0], rgb_temp_coefficient: [0.0002, 0.0002, -0.001],
+    } }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LedLampState {
+    pub powered: i32,
+    pub junction_temperature: f32,
+    pub current: f32,
+    pub electrical_power: f32,
+}
+
+/// State for a constant-temperature, finite-residence thermal-NOx step.
+/// Amounts are mol; the Fortran kernel conserves N and O atoms.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ThermalNoxState {
+    pub nitrogen_moles: f64,
+    pub oxygen_moles: f64,
+    pub nitric_oxide_moles: f64,
+}
+
+/// Inputs for the lean extended-Zeldovich engine-out NO model.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ThermalNoxParams {
+    pub other_gas_moles: f64,
+    pub temperature_k: f64,
+    pub pressure_pa: f64,
+    /// NASA9 dimensionless Kp for O2 <=> 2 O at `temperature_k`.
+    pub log_o2_dissociation_kp: f64,
+    pub hot_residence_time_s: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ElectricLampOutput {
+    pub rgb: [f32; 3],
+    pub visible_intensity: f32,
+    pub radiant_power: f32,
+    pub electrical_power: f32,
+    pub current: f32,
+    pub temperature: f32,
+    pub nonradiative_heat_power: f32,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct FortranRigidBody {
@@ -66,8 +306,8 @@ pub mod joint_type {
     /// Жёсткая сварка/болтовое соединение — точка крепления + вращение
     /// полностью заперто (пока соединение не разрушено).
     pub const FIXED: i32 = 2;
-    /// Ползун — свободное смещение вдоль `axis_a`, перпендикулярные оси
-    /// заперты, вращение не ограничивается.
+    /// Ползун — свободное смещение вдоль `axis_a`; перпендикулярные
+    /// смещения и все относительные вращения заперты.
     pub const SLIDER: i32 = 3;
 }
 
@@ -90,6 +330,7 @@ pub struct FortranConstraint {
     pub anchor_b: [f32; 3],
     pub axis_a: [f32; 3],
     pub axis_b: [f32; 3],
+    pub reference_orientation: [f32; 4],
     pub bias: f32,
     pub break_impulse_linear: f32,
     pub break_impulse_angular: f32,
@@ -108,6 +349,7 @@ impl Default for FortranConstraint {
             anchor_b: [0.0; 3],
             axis_a: [0.0, 1.0, 0.0],
             axis_b: [0.0, 1.0, 0.0],
+            reference_orientation: [0.0, 0.0, 0.0, 1.0],
             bias: 1.0,
             break_impulse_linear: 0.0,
             break_impulse_angular: 0.0,
@@ -135,6 +377,88 @@ impl Default for FortranContact {
 
 // Внешние Fortran функции
 extern "C" {
+    pub fn inertial_step_thermal_nox_kernel(
+        state: *mut ThermalNoxState,
+        params: *const ThermalNoxParams,
+        status: *mut i32,
+    );
+    pub fn inertial_sodium_number_density_kernel(
+        partial_pressure_pa: f32,
+        gas_temperature_k: f32,
+        number_density_m3: *mut f32,
+        status: *mut i32,
+    );
+    pub fn inertial_sodium_saturation_pressure_kernel(
+        temperature_k: f32,
+        pressure_pa: *mut f32,
+        status: *mut i32,
+    );
+    pub fn inertial_antoine_saturation_pressure_kernel(
+        a: f32,
+        b: f32,
+        c_k: f32,
+        minimum_k: f32,
+        maximum_k: f32,
+        temperature_k: f32,
+        pressure_pa: *mut f32,
+        status: *mut i32,
+    );
+    pub fn inertial_antoine_mass_transfer_kernel(
+        params: *const AntoineMassTransferParams,
+        liquid_temperature_k: f32,
+        vapour_temperature_k: f32,
+        vapour_partial_pressure_pa: f32,
+        liquid_mass_kg: f32,
+        vapour_mass_kg: f32,
+        dt: f32,
+        output: *mut AntoineMassTransferOutput,
+        status: *mut i32,
+    );
+    pub fn inertial_antoine_mass_transfer_stefan_kernel(
+        params: *const AntoineMassTransferStefanParams,
+        liquid_temperature_k: f32,
+        vapour_temperature_k: f32,
+        vapour_partial_pressure_pa: f32,
+        liquid_mass_kg: f32,
+        vapour_mass_kg: f32,
+        dt: f32,
+        output: *mut AntoineMassTransferOutput,
+        status: *mut i32,
+    );
+    pub fn inertial_update_body_mass(body: *mut FortranRigidBody, new_mass: f32);
+    pub fn world_torque_acceleration(body: *const FortranRigidBody, torque: *const f32, acceleration: *mut f32);
+    pub fn inertial_discharge_lamp_reset(state: *mut DischargeLampState, params: *const DischargeLampParams);
+    pub fn inertial_discharge_lamp_step(state: *mut DischargeLampState, params: *const DischargeLampParams, dt: f32, output: *mut DischargeLampOutput);
+    pub fn inertial_discharge_lamp_reset_v2_kernel(state: *mut DischargeLampState, params: *const DischargeLampParamsV2);
+    pub fn inertial_discharge_lamp_step_v2_kernel(state: *mut DischargeLampState, params: *const DischargeLampParamsV2, dt: f32, output: *mut DischargeLampOutputV2);
+    pub fn inertial_sodium_photon_reset_kernel(state: *mut SodiumPhotonState);
+    pub fn inertial_sodium_photon_step_kernel(
+        state: *mut SodiumPhotonState,
+        params: *const SodiumPhotonParams,
+        dt: f32,
+        output: *mut SodiumPhotonOutput,
+        status: *mut i32,
+    );
+    pub fn inertial_sodium_photon_step_quenched_kernel(
+        state: *mut SodiumPhotonState,
+        params: *const SodiumPhotonParams,
+        quench_rate_s: f32,
+        dt: f32,
+        output: *mut SodiumPhotonOutput,
+        gas_heating_w: *mut f32,
+        status: *mut i32,
+    );
+    pub fn inertial_spectral_light_kernel(power_w: *const f32, wavelength_nm: *const f32, output: *mut SpectralLightOutput);
+    pub fn inertial_spectral_light_n_kernel(
+        power_w: *const f32,
+        wavelength_nm: *const f32,
+        count: i32,
+        output: *mut SpectralLightOutput,
+    );
+    pub fn inertial_incandescent_lamp_reset_kernel(state: *mut IncandescentLampState, params: *const IncandescentLampParams);
+    pub fn inertial_incandescent_lamp_step_kernel(state: *mut IncandescentLampState, params: *const IncandescentLampParams, dt: f32, output: *mut ElectricLampOutput);
+    pub fn inertial_led_lamp_reset_kernel(state: *mut LedLampState, params: *const LedLampParams);
+    pub fn inertial_led_lamp_step_kernel(state: *mut LedLampState, params: *const LedLampParams, dt: f32, output: *mut ElectricLampOutput);
     // ===================================================================
     // BROAD PHASE
     // ===================================================================
@@ -243,6 +567,7 @@ extern "C" {
     // значению (`value` на Fortran-стороне), `orientation`/`normal` — по
     // ссылке (массивы).
     pub fn capsule_effective_radius(orientation: *const f32, half_height: f32, radius: f32, normal: *const f32) -> f32;
+    pub fn plane_contact_velocity(velocity: *mut f32, normal: *const f32, restitution: f32, friction: f32);
 
     pub fn generate_collision_pairs(
         bodies: *const FortranRigidBody,
@@ -290,6 +615,7 @@ extern "C" {
         constraints: *mut FortranConstraint,
         n_constraints: i32,
         iterations: i32,
+        dt: f32,
     );
 
     pub fn resolve_penetration_batch(
@@ -433,10 +759,16 @@ impl FortranPhysics {
         if self.bodies[idx].is_static != 0 {
             return;
         }
-        for k in 0..3 {
-            self.force_accum[idx][k] += force[k];
+        if !force.iter().all(|value| value.is_finite()) {
+            return;
         }
+        let accumulated = std::array::from_fn(|k| self.force_accum[idx][k] + force[k]);
+        if !accumulated.iter().all(|value| value.is_finite()) {
+            return;
+        }
+        self.force_accum[idx] = accumulated;
         self.bodies[idx].is_asleep = 0;
+        self.sleep_timers[idx] = 0.0;
     }
 
     /// Копит момент силы (Н·м) в `torque_accum` — та же семантика, что у
@@ -445,10 +777,16 @@ impl FortranPhysics {
         if self.bodies[idx].is_static != 0 {
             return;
         }
-        for k in 0..3 {
-            self.torque_accum[idx][k] += torque[k];
+        if !torque.iter().all(|value| value.is_finite()) {
+            return;
         }
+        let accumulated = std::array::from_fn(|k| self.torque_accum[idx][k] + torque[k]);
+        if !accumulated.iter().all(|value| value.is_finite()) {
+            return;
+        }
+        self.torque_accum[idx] = accumulated;
         self.bodies[idx].is_asleep = 0;
+        self.sleep_timers[idx] = 0.0;
     }
 
     /// Прикладывает силу В ТОЧКЕ `world_point` (мировые координаты), а не
@@ -462,6 +800,9 @@ impl FortranPhysics {
         if self.bodies[idx].is_static != 0 {
             return;
         }
+        if !force.iter().chain(world_point.iter()).all(|value| value.is_finite()) {
+            return;
+        }
         let r = [
             world_point[0] - self.bodies[idx].position[0],
             world_point[1] - self.bodies[idx].position[1],
@@ -472,8 +813,20 @@ impl FortranPhysics {
             r[2] * force[0] - r[0] * force[2],
             r[0] * force[1] - r[1] * force[0],
         ];
-        self.apply_force(idx, force);
-        self.apply_torque(idx, torque);
+        if !torque.iter().all(|value| value.is_finite()) {
+            return;
+        }
+        let accumulated_force = std::array::from_fn(|k| self.force_accum[idx][k] + force[k]);
+        let accumulated_torque = std::array::from_fn(|k| self.torque_accum[idx][k] + torque[k]);
+        if !accumulated_force.iter().all(|value| value.is_finite())
+            || !accumulated_torque.iter().all(|value| value.is_finite())
+        {
+            return;
+        }
+        self.force_accum[idx] = accumulated_force;
+        self.torque_accum[idx] = accumulated_torque;
+        self.bodies[idx].is_asleep = 0;
+        self.sleep_timers[idx] = 0.0;
     }
 
     /// Мгновенно `v += impulse * inv_mass` — в отличие от `apply_force`,
@@ -482,11 +835,17 @@ impl FortranPhysics {
         if self.bodies[idx].is_static != 0 {
             return;
         }
-        let inv_mass = self.bodies[idx].inv_mass;
-        for k in 0..3 {
-            self.bodies[idx].velocity[k] += impulse[k] * inv_mass;
+        if !impulse.iter().all(|value| value.is_finite()) {
+            return;
         }
+        let inv_mass = self.bodies[idx].inv_mass;
+        let velocity = std::array::from_fn(|k| self.bodies[idx].velocity[k] + impulse[k] * inv_mass);
+        if !velocity.iter().all(|value| value.is_finite()) {
+            return;
+        }
+        self.bodies[idx].velocity = velocity;
         self.bodies[idx].is_asleep = 0;
+        self.sleep_timers[idx] = 0.0;
     }
 
     /// Прямая перезапись линейной/угловой скорости (телепорт скорости).
@@ -494,9 +853,13 @@ impl FortranPhysics {
         if self.bodies[idx].is_static != 0 {
             return;
         }
+        if !linear.iter().chain(angular.iter()).all(|value| value.is_finite()) {
+            return;
+        }
         self.bodies[idx].velocity = linear;
         self.bodies[idx].angular_velocity = angular;
         self.bodies[idx].is_asleep = 0;
+        self.sleep_timers[idx] = 0.0;
     }
 
     /// Прямая перезапись позиции/ориентации (телепорт). Скорость НЕ
@@ -508,6 +871,9 @@ impl FortranPhysics {
         if self.bodies[idx].is_static != 0 {
             return;
         }
+        if !position.iter().chain(orientation.iter()).all(|value| value.is_finite()) {
+            return;
+        }
         self.bodies[idx].position = position;
         let len_sq: f32 = orientation.iter().map(|c| c * c).sum();
         self.bodies[idx].orientation = if len_sq > 1.0e-12 {
@@ -517,6 +883,7 @@ impl FortranPhysics {
             [0.0, 0.0, 0.0, 1.0]
         };
         self.bodies[idx].is_asleep = 0;
+        self.sleep_timers[idx] = 0.0;
     }
 
     pub fn add_contact(&mut self, contact: FortranContact) {
@@ -553,7 +920,7 @@ impl FortranPhysics {
     /// `swap_remove`). Ничего не делает при пустом буфере — тот же
     /// принцип раннего выхода, что уже применяется для контактов в
     /// `PhysicsState::update`.
-    pub fn solve_constraints(&mut self, iterations: i32) {
+    pub fn solve_constraints(&mut self, iterations: i32, dt: f32) {
         if self.constraints.is_empty() {
             return;
         }
@@ -563,6 +930,7 @@ impl FortranPhysics {
                 self.constraints.as_mut_ptr(),
                 self.constraints.len() as i32,
                 iterations,
+                dt,
             );
         }
     }
@@ -685,7 +1053,13 @@ impl FortranPhysics {
         }
     }
 
-    pub fn batch_integrate(&mut self, dt: f32, gravity: f32, num_threads: usize) {
+    pub fn batch_integrate(
+        &mut self,
+        dt: f32,
+        gravity: f32,
+        num_threads: usize,
+        clear_accumulators: bool,
+    ) {
         if self.bodies.is_empty() {
             return;
         }
@@ -702,47 +1076,45 @@ impl FortranPhysics {
                 let f = self.force_accum[i];
                 self.bodies[i].acceleration = [f[0] * inv_mass, f[1] * inv_mass, f[2] * inv_mass];
 
-                // ДОБАВЛЕНО (apply_torque/apply_force_at_point — подвеска
-                // машины): та же идея, что и у линейного ускорения выше
-                // (F*inv_mass), но `angular_acceleration = inv_inertia *
-                // torque` — inv_inertia ПОЛНАЯ матрица 3×3 (см.
-                // `compute_local_inertia` в lib.rs), а не скаляр, поэтому
-                // умножение матрица-на-вектор явно построчно, а не F*inv_mass
-                // покомпонентно.
                 let t = self.torque_accum[i];
-                let ii = self.bodies[i].inv_inertia;
-                self.bodies[i].angular_acceleration = [
-                    ii[0][0] * t[0] + ii[0][1] * t[1] + ii[0][2] * t[2],
-                    ii[1][0] * t[0] + ii[1][1] * t[1] + ii[1][2] * t[2],
-                    ii[2][0] * t[0] + ii[2][1] * t[1] + ii[2][2] * t[2],
-                ];
+                let mut angular_acceleration = [0.0; 3];
+                unsafe { world_torque_acceleration(&self.bodies[i], t.as_ptr(), angular_acceleration.as_mut_ptr()); }
+                self.bodies[i].angular_acceleration = angular_acceleration;
             }
         }
 
         let num_threads = num_threads.max(1).min(self.bodies.len());
-        let chunk_size = (self.bodies.len() + num_threads - 1) / num_threads;
-
-        std::thread::scope(|scope| {
-            let mut rest = self.bodies.as_mut_slice();
-            while !rest.is_empty() {
-                let take = chunk_size.min(rest.len());
-                let (chunk, remainder) = rest.split_at_mut(take);
-                rest = remainder;
-                let n = chunk.len() as i32;
-                scope.spawn(move || unsafe {
-                    batch_integrate(chunk.as_mut_ptr(), n, dt, gravity, 1, n);
-                });
+        if num_threads == 1 {
+            let n = self.bodies.len() as i32;
+            unsafe {
+                batch_integrate(self.bodies.as_mut_ptr(), n, dt, gravity, 1, n);
             }
-        });
+        } else {
+            let chunk_size = (self.bodies.len() + num_threads - 1) / num_threads;
 
-        // Аккумулятор — за ОДИН кадр, не накапливается дальше (тот же
-        // контракт, что у Bullet/Box2D: вызывающая сторона обязана звать
-        // apply_force КАЖДЫЙ кадр, пока сила должна действовать).
-        for f in self.force_accum.iter_mut() {
-            *f = [0.0; 3];
+            std::thread::scope(|scope| {
+                let mut rest = self.bodies.as_mut_slice();
+                while !rest.is_empty() {
+                    let take = chunk_size.min(rest.len());
+                    let (chunk, remainder) = rest.split_at_mut(take);
+                    rest = remainder;
+                    let n = chunk.len() as i32;
+                    scope.spawn(move || unsafe {
+                        batch_integrate(chunk.as_mut_ptr(), n, dt, gravity, 1, n);
+                    });
+                }
+            });
         }
-        for t in self.torque_accum.iter_mut() {
-            *t = [0.0; 3];
+
+        // При адаптивном дроблении кадра сила действует до его конца:
+        // аккумуляторы очищаются только после последнего подшага.
+        if clear_accumulators {
+            for f in self.force_accum.iter_mut() {
+                *f = [0.0; 3];
+            }
+            for t in self.torque_accum.iter_mut() {
+                *t = [0.0; 3];
+            }
         }
     }
 
