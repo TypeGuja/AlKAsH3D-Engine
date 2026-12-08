@@ -43,6 +43,18 @@ path = "src/bin/main2.rs"
 name = "main_test"
 path = "src/bin/main_test.rs"
 
+[[bin]]
+name = "thermal_demo"
+path = "src/bin/thermal_demo.rs"
+
+[[bin]]
+name = "exhaust_preview"
+path = "src/bin/exhaust_preview.rs"
+
+[[bin]]
+name = "electric_lamp_demo"
+path = "src/bin/electric_lamp_demo.rs"
+
 # ДОБАВЛЕНО (задача #39 плана — My Summer Car-like демо): отдельный
 # бинарник, не часть "main" — своя дневная сцена (грунт + гараж-зона +
 # физическая машина), см. подробный комментарий в шапке main_car.rs про
@@ -90,8 +102,11 @@ name = "restroom"
 path = "../../AlKAsH3D-buckshot/src/restroom/main.rs"
 
 
-# `src/bin/VR/VRAR.rs` is an unfinished local draft. Keep its source intact;
-# register it as a binary once the XR frame loop and scene setup are complete.
+[[bin]]
+name = "vrar_test"
+path = "src/bin/VR/VRAR.rs"
+required-features = ["xr"]
+
 [[bin]]
 name = "xr_probe"
 path = "src/bin/xr_probe.rs"
@@ -101,6 +116,21 @@ required-features = ["xr"]
 name = "xr_demo"
 path = "src/bin/xr_demo.rs"
 required-features = ["xr"]
+
+# Интерактивный VR-инструктаж по безопасной работе с FDM-принтером.
+# Это самостоятельная сцена: не меняет существующие VR/AR демо.
+[[bin]]
+name = "printer_vr"
+path = "src/bin/printer_vr.rs"
+required-features = ["xr"]
+
+[[bin]]
+name = "room"
+path = "src/bin/it_cube_main.rs"
+
+[[bin]]
+name = "room_stable"
+path = "src/bin/it_cube_main.rs"
 
 [features]
 xr = ["dep:openxr"]
@@ -151,7 +181,7 @@ rustpython-stdlib = "0.4"
 jpeg-decoder = "0.3.2"
 
 [profile.release]
-opt-level = 3
+opt-level = "z"
 lto = true
 
 [[bin]]
