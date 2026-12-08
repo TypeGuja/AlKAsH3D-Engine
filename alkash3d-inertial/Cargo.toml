@@ -13,6 +13,9 @@ name = "inertial"
 # именно .dll/.so, ничего в этом плане не меняется.
 crate-type = ["cdylib", "rlib"]
 
+[features]
+physics-profile = []
+
 [profile.release]
 opt-level = 3
 lto = true
