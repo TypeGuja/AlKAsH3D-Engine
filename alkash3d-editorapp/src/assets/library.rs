@@ -37,9 +37,61 @@ impl AssetLibrary {
 
         println!("[ASSET] Importing model: {} (name: {})", path, file_name);
 
-        let mesh = self.parse_obj(path)?;
+        let ext = Path::new(path).extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+        if matches!(ext.as_str(), "gltf" | "glb") {
+            let imported = crate::assets::gltf_import::load_all(path)?;
+            let many = imported.len() > 1;
+            let mut names = Vec::with_capacity(imported.len());
+            for (index, (mesh, material)) in imported.into_iter().enumerate() {
+                let name = if many { format!("{}_{}", file_name, index + 1) } else { file_name.clone() };
+                self.meshes.insert(name.clone(), mesh);
+                self.materials.insert(name.clone(), material);
+                names.push(name);
+            }
+            return Ok(names);
+        }
+        // OBJ is parsed directly. All other supported interchange formats
+        // are converted to OBJ first, then pass through the same UV/normal
+        // preserving parser instead of pretending that tobj understands FBX.
+        let temporary_obj = if ext == "obj" { None } else {
+            let out = std::env::temp_dir().join(format!("alkash3d_import_{}.obj", uuid::Uuid::new_v4()));
+            crate::converters::convert_to_obj(path, &out.to_string_lossy(), 1.0)
+                .map_err(|e| format!("Cannot import .{}: {}", ext, e))?;
+            Some(out)
+        };
+        let obj_path = temporary_obj.as_deref().unwrap_or_else(|| Path::new(path));
+        let obj_path_text = obj_path.to_string_lossy();
+        let mesh = self.parse_obj(&obj_path_text)?;
+        if let Some(file) = temporary_obj { let _ = std::fs::remove_file(file); }
+        let material = if ext == "obj" { self.read_obj_material(path, &file_name) } else { Material { name: format!("{}_mat", file_name), ..Default::default() } };
         self.meshes.insert(file_name.clone(), mesh);
+        self.materials.insert(file_name.clone(), material);
         Ok(vec![file_name])
+    }
+
+    /// Minimal, robust OBJ/MTL texture bridge. `map_Kd` is the standard
+    /// diffuse/albedo map and is enough to make ordinary scanned/exported OBJ
+    /// assets appear textured immediately after import.
+    fn read_obj_material(&self, obj_path: &str, name: &str) -> Material {
+        let mut material = Material { name: format!("{}_mat", name), ..Default::default() };
+        let obj = Path::new(obj_path);
+        let Some(folder) = obj.parent() else { return material; };
+        let Ok(source) = std::fs::read_to_string(obj) else { return material; };
+        let mtl_name = source.lines().find_map(|line| line.trim().strip_prefix("mtllib ")).map(str::trim);
+        let Some(mtl_name) = mtl_name else { return material; };
+        let Ok(mtl) = std::fs::read_to_string(folder.join(mtl_name)) else { return material; };
+        let texture_name = mtl.lines().find_map(|line| line.trim().strip_prefix("map_Kd ")).map(str::trim);
+        let Some(texture_name) = texture_name else { return material; };
+        // MTL options may precede the filename. The common final token is
+        // the actual texture path; quoted/space-containing paths remain a
+        // limitation of this deliberately small parser.
+        let file = texture_name.split_whitespace().last().unwrap_or(texture_name);
+        let texture_path = folder.join(file);
+        match crate::material::TextureAsset::load_from_file(&texture_path.to_string_lossy()) {
+            Ok(texture) => material.albedo_texture = Some(texture),
+            Err(error) => eprintln!("[ASSET] MTL texture {}: {}", texture_path.display(), error),
+        }
+        material
     }
 
     fn parse_obj(&self, path: &str) -> Result<Mesh, String> {

@@ -4,6 +4,7 @@ pub mod obj;
 pub mod blend;
 pub mod fbx;
 pub mod gltf;
+pub mod universal;
 
 // ДОБАВЛЕНО (полноценный эдитор — реальные форматы движка): конвертеры в
 // настоящие бинарные форматы alkash3d-rust (alkash3d_rs::AltexFile/
@@ -39,6 +40,7 @@ pub fn convert_to_obj(input_path: &str, output_path: &str, quality: f32) -> Resu
         "blend" => blend::convert_with_quality(input_path, output_path, quality),
         "fbx" => fbx::convert_with_quality(input_path, output_path, quality),
         "gltf" | "glb" => gltf::convert_with_quality(input_path, output_path, quality),
+        "stl" | "dae" | "3ds" | "ply" | "x3d" | "wrl" => universal::convert_to_obj(input_path, output_path),
         _ => Err(anyhow::anyhow!("Unsupported format: {}", extension)),
     }
 }

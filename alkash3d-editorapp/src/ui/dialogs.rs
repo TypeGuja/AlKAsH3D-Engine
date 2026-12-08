@@ -163,11 +163,15 @@ fn render_import_dialog(ctx: &egui::Context, app: &mut EditorApp) {
 
                 if browse_btn.clicked() {
                     if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("3D Models", &["obj", "blend", "fbx", "gltf", "glb"])
+                        .add_filter("3D Models", &["obj", "blend", "fbx", "gltf", "glb", "stl", "dae", "3ds", "ply", "x3d", "wrl"])
                         .add_filter("Wavefront OBJ", &["obj"])
                         .add_filter("Blender", &["blend"])
                         .add_filter("FBX", &["fbx"])
                         .add_filter("glTF", &["gltf", "glb"])
+                        .add_filter("STL", &["stl"])
+                        .add_filter("Collada", &["dae"])
+                        .add_filter("3D Studio", &["3ds"])
+                        .add_filter("Stanford PLY", &["ply"])
                         .add_filter("All Files", &["*"])
                         .pick_file()
                     {

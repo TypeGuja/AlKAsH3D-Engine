@@ -368,7 +368,7 @@ pub struct PendingCityImport {
 #[derive(Debug)]
 pub struct ImportResult {
     pub mesh_names: Vec<String>,
-    pub meshes: Vec<(String, Mesh)>,
+    pub meshes: Vec<(String, Mesh, Material)>,
 }
 
 pub struct UploadTask {
@@ -844,7 +844,8 @@ impl EditorApp {
                     for name in &names {
                         // забираем меш из временной библиотеки, а не клонируем
                         if let Some(m) = lib.meshes.remove(name) {
-                            meshes.push((name.clone(), m));
+                            let material = lib.materials.remove(name).unwrap_or_else(|| Material { name: format!("{}_mat", name), ..Default::default() });
+                            meshes.push((name.clone(), m, material));
                         }
                     }
                     let _ = tx.send(Ok(ImportResult {
@@ -893,7 +894,7 @@ impl EditorApp {
             match result {
                 Ok(ir) => {
                     let mut total_tris = 0;
-                    for (name, mesh) in ir.meshes {
+                    for (name, mesh, material) in ir.meshes {
                         let tris = mesh.indices.len() / 3;
                         let verts = mesh.vertices.len();
 
@@ -915,11 +916,7 @@ impl EditorApp {
                             &name,
                             ObjectType::Mesh(MeshComponent {
                                 mesh,
-                                material: Material {
-                                    name: format!("{}_mat", name),
-                                    color: [0.7, 0.7, 0.7, 1.0],
-                                    ..Default::default()
-                                },
+                                material: material.clone(),
                                 visible: true,
                                 wireframe: false,
                                 solid: true,
@@ -939,11 +936,7 @@ impl EditorApp {
                             id,
                             name: name.clone(),
                             mesh: upload_mesh,
-                            material: Material {
-                                name: format!("{}_mat", name),
-                                color: [0.7, 0.7, 0.7, 1.0],
-                                ..Default::default()
-                            },
+                            material,
                             estimated_bytes: bytes_est.max(1024),
                         };
                         self.upload_queue.push_back(task);

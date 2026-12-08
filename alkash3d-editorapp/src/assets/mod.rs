@@ -1,4 +1,5 @@
 pub mod library;
+pub mod gltf_import;
 pub mod groups;
 pub mod city_import;
 
