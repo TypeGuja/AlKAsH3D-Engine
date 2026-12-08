@@ -5,7 +5,9 @@
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
-use windows::Win32::UI::WindowsAndMessaging::{ClipCursor, GetClientRect, GetCursorPos, SetCursorPos, ShowCursor};
+use windows::Win32::UI::WindowsAndMessaging::{
+    ClipCursor, GetClientRect, GetCursorPos, SetCursorPos, ShowCursor,
+};
 
 pub struct Mouse {
     pub captured: bool,
@@ -18,7 +20,12 @@ pub struct Mouse {
 
 impl Mouse {
     pub fn new() -> Mouse {
-        Mouse { captured: true, hidden: false, skip: true, last: POINT::default() }
+        Mouse {
+            captured: true,
+            hidden: false,
+            skip: true,
+            last: POINT::default(),
+        }
     }
 
     fn show(&mut self, visible: bool) {
@@ -55,13 +62,27 @@ impl Mouse {
             if GetClientRect(hwnd, &mut rect).is_err() {
                 return (0.0, 0.0);
             }
-            let mut tl = POINT { x: rect.left, y: rect.top };
-            let mut br = POINT { x: rect.right, y: rect.bottom };
+            let mut tl = POINT {
+                x: rect.left,
+                y: rect.top,
+            };
+            let mut br = POINT {
+                x: rect.right,
+                y: rect.bottom,
+            };
             let _ = ClientToScreen(hwnd, &mut tl);
             let _ = ClientToScreen(hwnd, &mut br);
-            let center = POINT { x: (tl.x + br.x) / 2, y: (tl.y + br.y) / 2 };
+            let center = POINT {
+                x: (tl.x + br.x) / 2,
+                y: (tl.y + br.y) / 2,
+            };
             self.show(false);
-            let clip = RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y };
+            let clip = RECT {
+                left: tl.x,
+                top: tl.y,
+                right: br.x,
+                bottom: br.y,
+            };
             let _ = ClipCursor(Some(&clip));
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
@@ -74,7 +95,9 @@ impl Mouse {
             let d = ((p.x - self.last.x) as f32, (p.y - self.last.y) as f32);
             // в центр — только когда курсор ушёл далеко: перенос каждый кадр
             // терял движение между чтением и переносом, поворот шёл рывками
-            if (p.x - center.x).abs() > (br.x - tl.x) / 4 || (p.y - center.y).abs() > (br.y - tl.y) / 4 {
+            if (p.x - center.x).abs() > (br.x - tl.x) / 4
+                || (p.y - center.y).abs() > (br.y - tl.y) / 4
+            {
                 let _ = SetCursorPos(center.x, center.y);
                 self.last = center;
             } else {
