@@ -3,14 +3,15 @@
 /alkash3d-FirstFires/target
 /alkash3d-inertial/target
 /alkash3d-rust/target
+/alkash3d-rust/assets
+/alkash3d-rust/sound_demo
 /alkash3d-luascript/target
 /alkash3d-examplescript/target
+/alkash3d-msts/*
 
 # Данные игр и карт (рипы, сгенерированное) — не коммитить
-/data/
+/data/*
 # Свои тулзы к рипам — только локально
-/tools/buckshot/
-/tools/msc/
 /alkash3d-luascript/scripts/
 # Buckshot Equestria (junction на worktree AlKAsH3D-buckshot) и его запуск — только локально
 /buckshot-equestria/
@@ -41,3 +42,4 @@ __pycache__/
 
 /alkash3d-msts/*
 /docs/*
+/tools/*
