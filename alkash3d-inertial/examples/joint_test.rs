@@ -160,9 +160,13 @@ fn test_hinge_locks_perpendicular_axis_only() {
     let c = (h.api.add_constraint)(h.instance, &desc as *const ConstraintDesc);
     assert!(c >= 0);
 
-    h.step(30);
-
-    let body = (h.api.get_body)(h.instance, door_id);
+    let mut body = (h.api.get_body)(h.instance, door_id);
+    for frame in 0..30 {
+        (h.api.update)(h.instance, 1.0 / 60.0, -9.81);
+        body = (h.api.get_body)(h.instance, door_id);
+        assert!(body.angular_velocity.iter().all(|w| w.is_finite()),
+            "JOINT_HINGE produced non-finite angular velocity at frame {}: {:?}", frame + 1, body.angular_velocity);
+    }
     println!(
         "[OK] JOINT_HINGE: angular_velocity после 30 шагов = {:?} (ожидание: X~0, Y осталось ненулевым)",
         body.angular_velocity
@@ -177,6 +181,38 @@ fn test_hinge_locks_perpendicular_axis_only() {
         "вращение ВОКРУГ оси петли не должно гаситься: wy={}",
         body.angular_velocity[1]
     );
+}
+
+/// JOINT_SLIDER оставляет перемещение вдоль направляющей свободным,
+/// но блокирует поперечные перемещения и относительный поворот.
+fn test_slider_allows_axis_motion_but_locks_rotation() {
+    let h = Harness::new(8);
+    let frame = (h.api.add_body)(h.instance, &static_body(0.0, 0.0, 0.0));
+    let mut carriage = dynamic_body(0.0, 0.0, 0.0, 1.0);
+    carriage.velocity = [1.0, 0.0, 0.0];
+    carriage.angular_velocity = [0.0, 0.0, 2.0];
+    let carriage_id = (h.api.add_body)(h.instance, &carriage);
+
+    let desc = ConstraintDesc {
+        body_a: frame,
+        body_b: carriage_id,
+        joint_type: joint_type::SLIDER,
+        axis_a: [1.0, 0.0, 0.0],
+        bias: 1.0,
+        break_impulse_linear: 0.0,
+        break_impulse_angular: 0.0,
+        ..Default::default()
+    };
+    assert!((h.api.add_constraint)(h.instance, &desc as *const ConstraintDesc) >= 0);
+
+    h.step(30);
+    let body = (h.api.get_body)(h.instance, carriage_id);
+    assert!(body.position[0] > 0.1, "slider заблокировал движение по оси: x={}", body.position[0]);
+    assert!(body.angular_velocity.iter().all(|w| w.is_finite()),
+        "slider создал не конечную угловую скорость: {:?}", body.angular_velocity);
+    assert!(body.angular_velocity.iter().all(|w| w.abs() < 0.3),
+        "slider пропустил относительное вращение: {:?}", body.angular_velocity);
+    println!("[OK] JOINT_SLIDER: x={:.3}, ω={:?}", body.position[0], body.angular_velocity);
 }
 
 /// Соединение с низким порогом разрушения обязано сломаться под
@@ -244,6 +280,7 @@ fn test_break_under_load() {
 fn main() {
     test_fixed_holds_against_gravity();
     test_hinge_locks_perpendicular_axis_only();
+    test_slider_allows_axis_motion_but_locks_rotation();
     test_break_under_load();
     println!("\nВсе проверки джойнтов/constraint API пройдены.");
 }

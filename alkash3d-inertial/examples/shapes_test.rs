@@ -163,6 +163,45 @@ fn test_box_vs_sphere_stops_falling_sphere() {
     println!("[OK] box-vs-sphere: сфера остановилась на y={:.4} (ожидалось ~0.9)", body.position[1]);
 }
 
+/// Глубокое проникновение: центр сферы находится внутри коробки. Контакт
+/// должен выталкивать её к выбранной ближайшей грани без искусственного
+/// крутящего импульса.
+fn test_sphere_inside_box_exits_without_spurious_spin() {
+    let h = Harness::new(4);
+    assert!((h.api.add_body)(h.instance, &box_body(0.0, 0.0, 0.0, 0.0, [1.0; 3])) >= 0);
+    let mut sphere = sphere_body(0.0, 0.0, 0.0, 1.0, 0.25);
+    sphere.linear_damping = 0.0;
+    sphere.angular_damping = 0.0;
+    let id = (h.api.add_body)(h.instance, &sphere);
+    assert!(id >= 0);
+
+    h.step(1);
+    let body = (h.api.get_body)(h.instance, id);
+    assert!(body.position[0] > 0.0, "сфера не вышла к выбранной +X грани: {:?}", body.position);
+    assert!(body.angular_velocity.iter().all(|w| w.abs() < 1.0e-4),
+        "сфера получила лишнее вращение от центрального контакта: {:?}", body.angular_velocity);
+    println!("[OK] sphere-inside-box: выталкивание +X, ω={:?}", body.angular_velocity);
+}
+
+/// То же вырожденное состояние для капсулы; контактные точки должны лежать
+/// у ближайшей грани, а не в центре коробки и не на противоположной стороне.
+fn test_capsule_inside_box_exits_without_spurious_spin() {
+    let h = Harness::new(4);
+    assert!((h.api.add_body)(h.instance, &box_body(0.0, 0.0, 0.0, 0.0, [1.0; 3])) >= 0);
+    let mut capsule = capsule_body(0.0, 0.0, 0.0, 1.0, 0.25, 0.3);
+    capsule.linear_damping = 0.0;
+    capsule.angular_damping = 0.0;
+    let id = (h.api.add_body)(h.instance, &capsule);
+    assert!(id >= 0);
+
+    h.step(1);
+    let body = (h.api.get_body)(h.instance, id);
+    assert!(body.position[1] < 0.0, "капсула не вышла к ближайшей -Y грани: {:?}", body.position);
+    assert!(body.angular_velocity.iter().all(|w| w.abs() < 1.0e-3),
+        "капсула получила лишнее вращение от осевого контакта: {:?}", body.angular_velocity);
+    println!("[OK] capsule-inside-box: выталкивание -Y, ω={:?}", body.angular_velocity);
+}
+
 /// box-vs-plane (через `resolve_plane_contacts`/`box_effective_radius`,
 /// перенесённый в Fortran) — коробка, слегка повёрнутая, не должна
 /// провалиться под пол.
@@ -306,6 +345,245 @@ fn test_capsule_vs_plane() {
     println!("[OK] capsule-vs-plane: лежащая капсула осела на y={:.4} (ожидалось ~0.3)", body.position[1]);
 }
 
+/// A small initial overlap is corrected once, not once per solver iteration.
+fn test_contact_position_correction_does_not_overshoot() {
+    let h = Harness::new(4);
+    let fixed = (h.api.add_body)(h.instance, &sphere_body(0.0, 0.0, 0.0, 0.0, 0.5));
+    let mut moving = sphere_body(0.9, 0.0, 0.0, 1.0, 0.5);
+    moving.linear_damping = 0.0;
+    moving.angular_damping = 0.0;
+    let moving_id = (h.api.add_body)(h.instance, &moving);
+    assert!(fixed >= 0 && moving_id >= 0);
+
+    (h.api.update)(h.instance, 1.0 / 60.0, 0.0);
+
+    let fixed_body = (h.api.get_body)(h.instance, fixed);
+    let moving_body = (h.api.get_body)(h.instance, moving_id);
+    assert_eq!(fixed_body.position, [0.0; 3], "static body moved during correction");
+    assert!(
+        (0.95..=1.01).contains(&moving_body.position[0]),
+        "solver overcorrected a 0.1 m overlap: x={} (should remain near 1.0)",
+        moving_body.position[0]
+    );
+    println!("[OK] contact correction: static x=0, dynamic x={:.4}", moving_body.position[0]);
+}
+
+/// A body-body hit applies Coulomb-limited friction at the contact point,
+/// converting some tangential impulse into spin instead of only changing
+/// the centre-of-mass velocity.
+fn test_body_contact_friction_obeys_coulomb_limit() {
+    let h = Harness::new(4);
+    let fixed = (h.api.add_body)(h.instance, &sphere_body(0.0, 0.0, 0.0, 0.0, 0.5));
+    let mut moving = sphere_body(0.99, 0.0, 0.0, 1.0, 0.5);
+    moving.velocity = [-2.0, 10.0, 0.0];
+    moving.linear_damping = 0.0;
+    moving.angular_damping = 0.0;
+    let moving_id = (h.api.add_body)(h.instance, &moving);
+    assert!(fixed >= 0 && moving_id >= 0);
+
+    (h.api.update)(h.instance, 1.0 / 60.0, 0.0);
+
+    let body = (h.api.get_body)(h.instance, moving_id);
+    assert!(body.velocity[0].abs() < 0.05, "normal impact was not resolved: {:?}", body.velocity);
+    assert!(
+        (8.9..=9.1).contains(&body.velocity[1]),
+        "friction exceeded the Coulomb limit or was not applied: {:?}",
+        body.velocity
+    );
+    assert!(body.angular_velocity[2] > 4.0,
+        "off-centre friction impulse did not produce the expected spin: {:?}", body.angular_velocity);
+    println!("[OK] body-body friction: v={:?}, ω={:?}", body.velocity, body.angular_velocity);
+}
+
+/// CCD против статичной плоскости: очень быстрая небольшая сфера должна
+/// встретить пол внутри кадра, даже когда обычные адаптивные подшаги упираются
+/// в свой предел.
+fn test_fast_sphere_does_not_tunnel_through_plane() {
+    let h = Harness::new(4);
+    let plane = PlaneDesc {
+        normal: [0.0, 1.0, 0.0],
+        point: [0.0, 0.0, 0.0],
+        friction: 0.0,
+        restitution: 0.0,
+    };
+    assert!((h.api.add_plane)(h.instance, &plane as *const PlaneDesc) >= 0);
+
+    let mut sphere = sphere_body(0.0, 1.0, 0.0, 1.0, 0.05);
+    sphere.velocity = [0.0, -1000.0, 0.0];
+    sphere.linear_damping = 0.0;
+    sphere.angular_damping = 0.0;
+    let id = (h.api.add_body)(h.instance, &sphere);
+    assert!(id >= 0);
+
+    h.step(1);
+    let body = (h.api.get_body)(h.instance, id);
+    assert!(
+        body.position[1] >= 0.049,
+        "быстрая сфера прошла сквозь плоскость: y={}, vy={}",
+        body.position[1], body.velocity[1]
+    );
+    assert!(
+        body.velocity[1] > -0.1,
+        "после CCD у сферы сохранилась скорость сквозь пол: vy={}",
+        body.velocity[1]
+    );
+    println!("[OK] plane CCD: y={:.5}, vy={:.5} после удара", body.position[1], body.velocity[1]);
+}
+
+/// CCD между двумя сферами: одна пересекает расстояние до неподвижной
+/// сферы быстрее, чем позволяют 64 обычных подшага.
+fn test_fast_sphere_does_not_tunnel_through_sphere() {
+    let h = Harness::new(4);
+    let obstacle = (h.api.add_body)(h.instance, &sphere_body(0.0, 0.0, 0.0, 0.0, 0.05));
+    let mut projectile = sphere_body(-2.0, 0.0, 0.0, 1.0, 0.05);
+    projectile.velocity = [1000.0, 0.0, 0.0];
+    projectile.friction = 0.0;
+    projectile.linear_damping = 0.0;
+    projectile.angular_damping = 0.0;
+    let projectile_id = (h.api.add_body)(h.instance, &projectile);
+    assert!(obstacle >= 0 && projectile_id >= 0);
+
+    h.step(1);
+    let body = (h.api.get_body)(h.instance, projectile_id);
+    assert!(
+        body.position[0] < -0.08 && body.position[0] > -0.16,
+        "быстрая сфера прошла сквозь препятствие: x={}, vx={}",
+        body.position[0], body.velocity[0]
+    );
+    assert!(
+        body.velocity[0] < 0.1,
+        "после CCD у сферы сохранилась скорость сквозь препятствие: vx={}",
+        body.velocity[0]
+    );
+    println!("[OK] sphere-sphere CCD: x={:.5}, vx={:.5} после удара", body.position[0], body.velocity[0]);
+}
+
+/// При равных массах и коэффициенте восстановления 0.5 быстрый удар должен
+/// передать импульс второй сфере, сохраняя физически ожидаемое отношение
+/// скоростей после столкновения.
+fn test_fast_sphere_collision_transfers_momentum() {
+    let h = Harness::new(4);
+    let mut target = sphere_body(0.0, 0.0, 0.0, 1.0, 0.05);
+    target.restitution = 0.5;
+    target.friction = 0.0;
+    target.linear_damping = 0.0;
+    target.angular_damping = 0.0;
+    let target_id = (h.api.add_body)(h.instance, &target);
+
+    let mut projectile = sphere_body(-2.0, 0.0, 0.0, 1.0, 0.05);
+    projectile.velocity = [1000.0, 0.0, 0.0];
+    projectile.restitution = 0.5;
+    projectile.friction = 0.0;
+    projectile.linear_damping = 0.0;
+    projectile.angular_damping = 0.0;
+    let projectile_id = (h.api.add_body)(h.instance, &projectile);
+    assert!(target_id >= 0 && projectile_id >= 0);
+
+    h.step(1);
+    let target_after = (h.api.get_body)(h.instance, target_id);
+    let projectile_after = (h.api.get_body)(h.instance, projectile_id);
+    assert!(
+        (target_after.velocity[0] - 750.0).abs() < 5.0
+            && (projectile_after.velocity[0] - 250.0).abs() < 5.0,
+        "быстрый удар не передал импульс как ожидалось: projectile vx={}, target vx={}",
+        projectile_after.velocity[0], target_after.velocity[0]
+    );
+    println!(
+        "[OK] sphere-sphere CCD restitution: projectile vx={:.3}, target vx={:.3}",
+        projectile_after.velocity[0], target_after.velocity[0]
+    );
+}
+
+/// SAT-CCD для ориентированных коробок: быстрая коробка не должна пройти
+/// сквозь неподвижную коробку за один кадр.
+fn test_fast_box_does_not_tunnel_through_box() {
+    let h = Harness::new(4);
+    let obstacle = (h.api.add_body)(h.instance, &box_body(0.0, 0.0, 0.0, 0.0, [0.05; 3]));
+    let mut projectile = box_body(-2.0, 0.0, 0.0, 1.0, [0.05; 3]);
+    projectile.velocity = [1000.0, 0.0, 0.0];
+    projectile.friction = 0.0;
+    projectile.linear_damping = 0.0;
+    projectile.angular_damping = 0.0;
+    let projectile_id = (h.api.add_body)(h.instance, &projectile);
+    assert!(obstacle >= 0 && projectile_id >= 0);
+
+    h.step(1);
+    let body = (h.api.get_body)(h.instance, projectile_id);
+    assert!(
+        body.position[0] < -0.08 && body.position[0] > -0.16,
+        "быстрая коробка прошла сквозь препятствие: x={}, vx={}",
+        body.position[0], body.velocity[0]
+    );
+    assert!(
+        body.velocity[0] < 0.1,
+        "после SAT-CCD у коробки осталась скорость сквозь препятствие: vx={}",
+        body.velocity[0]
+    );
+    println!("[OK] box-box CCD: x={:.5}, vx={:.5} после удара", body.position[0], body.velocity[0]);
+}
+
+/// CCD sphere-OBB: проверяет точное расстояние до грани и направление
+/// импульса, когда быстрая сфера летит в маленькую коробку.
+fn test_fast_sphere_does_not_tunnel_through_box() {
+    let h = Harness::new(4);
+    let obstacle = (h.api.add_body)(h.instance, &box_body(0.0, 0.0, 0.0, 0.0, [0.05; 3]));
+    let mut projectile = sphere_body(-2.0, 0.0, 0.0, 1.0, 0.05);
+    projectile.velocity = [1000.0, 0.0, 0.0];
+    projectile.friction = 0.0;
+    projectile.linear_damping = 0.0;
+    projectile.angular_damping = 0.0;
+    let projectile_id = (h.api.add_body)(h.instance, &projectile);
+    assert!(obstacle >= 0 && projectile_id >= 0);
+
+    h.step(1);
+    let body = (h.api.get_body)(h.instance, projectile_id);
+    assert!(
+        body.position[0] < -0.08 && body.position[0] > -0.16,
+        "быстрая сфера прошла сквозь коробку: x={}, vx={}",
+        body.position[0], body.velocity[0]
+    );
+    assert!(
+        body.velocity[0] < 0.1,
+        "после sphere-OBB CCD у сферы осталась скорость сквозь препятствие: vx={}",
+        body.velocity[0]
+    );
+    println!("[OK] sphere-box CCD: x={:.5}, vx={:.5} после удара", body.position[0], body.velocity[0]);
+}
+
+/// CCD для всех трёх поддерживаемых пар с капсулой.
+fn test_fast_capsule_does_not_tunnel_through_supported_shapes() {
+    let targets = [
+        ("sphere", sphere_body(0.0, 0.0, 0.0, 0.0, 0.05)),
+        ("box", box_body(0.0, 0.0, 0.0, 0.0, [0.05; 3])),
+        ("capsule", capsule_body(0.0, 0.0, 0.0, 0.0, 0.05, 0.05)),
+    ];
+    for (name, target) in targets {
+        let h = Harness::new(4);
+        assert!((h.api.add_body)(h.instance, &target) >= 0);
+        let mut projectile = capsule_body(-2.0, 0.0, 0.0, 1.0, 0.05, 0.05);
+        projectile.velocity = [1000.0, 0.0, 0.0];
+        projectile.friction = 0.0;
+        projectile.linear_damping = 0.0;
+        projectile.angular_damping = 0.0;
+        let projectile_id = (h.api.add_body)(h.instance, &projectile);
+        assert!(projectile_id >= 0);
+
+        h.step(1);
+        let body = (h.api.get_body)(h.instance, projectile_id);
+        assert!(
+            body.position[0] < -0.08 && body.position[0] > -0.18,
+            "быстрая капсула прошла сквозь {name}: x={}, vx={}",
+            body.position[0], body.velocity[0]
+        );
+        assert!(
+            body.velocity[0] < 0.1,
+            "после CCD у капсулы осталась скорость сквозь {name}: vx={}",
+            body.velocity[0]
+        );
+        println!("[OK] capsule-{name} CCD: x={:.5}, vx={:.5}", body.position[0], body.velocity[0]);
+    }
+}
+
 /// Raycast против сферы/коробки/капсулы/плоскости + исключение
 /// собственного тела (`exclude_body`).
 fn test_raycast() {
@@ -371,13 +649,23 @@ fn test_raycast() {
 }
 
 fn main() {
+    test_contact_position_correction_does_not_overshoot();
+    test_body_contact_friction_obeys_coulomb_limit();
     test_box_vs_box_stops_falling_box();
     test_box_vs_sphere_stops_falling_sphere();
+    test_sphere_inside_box_exits_without_spurious_spin();
+    test_capsule_inside_box_exits_without_spurious_spin();
     test_box_vs_plane_holds_rotated_box();
     test_capsule_vs_sphere();
     test_capsule_vs_box();
     test_capsule_vs_capsule();
     test_capsule_vs_plane();
+    test_fast_sphere_does_not_tunnel_through_plane();
+    test_fast_sphere_does_not_tunnel_through_sphere();
+    test_fast_sphere_collision_transfers_momentum();
+    test_fast_box_does_not_tunnel_through_box();
+    test_fast_sphere_does_not_tunnel_through_box();
+    test_fast_capsule_does_not_tunnel_through_supported_shapes();
     test_raycast();
     println!("\nВсе проверки новой физики (box-box, capsule, raycast) пройдены.");
 }

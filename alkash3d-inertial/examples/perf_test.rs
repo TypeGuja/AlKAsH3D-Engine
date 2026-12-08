@@ -13,7 +13,7 @@
 //! ВАЖНО: обязательно `--release` — без оптимизаций (-O3 у Fortran,
 //! LTO у Rust) числа будут не показательны, разница может быть в разы.
 
-use inertial::{get_plugin_api, shape_type, PhysicsAPI, PhysicsBody, PhysicsConfig};
+use inertial::{get_plugin_api, shape_type, PhysicsAPI, PhysicsBody, PhysicsConfig, PlaneDesc};
 use std::ffi::c_void;
 use std::time::Instant;
 
@@ -58,6 +58,36 @@ fn spawn_sparse(count: usize) -> Vec<PhysicsBody> {
         .collect()
 }
 
+fn spawn_sparse_with_large_collider(count: usize) -> Vec<PhysicsBody> {
+    let mut bodies = spawn_sparse(count);
+    let mut large = make_body(0.0, 5.0, 0.0, 0.0);
+    large.radius = 20.0;
+    bodies.push(large);
+    bodies
+}
+
+fn spawn_sparse_with_world_spanning_collider(count: usize) -> Vec<PhysicsBody> {
+    let mut bodies = spawn_sparse(count);
+    let mut large = make_body(0.0, 500.0, 0.0, 0.0);
+    // Covers the benchmark grid in X/Z while staying far above the bodies,
+    // so this isolates broad-phase cell lookup from contact-solver work.
+    large.radius = 250.0;
+    bodies.push(large);
+    bodies
+}
+
+fn spawn_sparse_with_large_box(count: usize) -> Vec<PhysicsBody> {
+    let mut bodies = spawn_sparse(count);
+    let mut large = make_body(0.0, 5.0, 0.0, 0.0);
+    large.shape_type = shape_type::BOX;
+    large.radius = 0.0;
+    large.half_extents = [60.0, 1.0, 1.5];
+    let yaw = std::f32::consts::FRAC_PI_4 * 0.5;
+    large.orientation = [0.0, yaw.sin(), 0.0, yaw.cos()];
+    bodies.push(large);
+    bodies
+}
+
 fn spawn_dense_grid(count: usize) -> Vec<PhysicsBody> {
     let side = (count as f32).sqrt().ceil() as i32;
     let spacing = 0.9;
@@ -87,6 +117,35 @@ fn spawn_falling_pile(count: usize) -> Vec<PhysicsBody> {
         .collect()
 }
 
+fn spawn_shape_pile(count: usize, capsule: bool) -> Vec<PhysicsBody> {
+    let columns = (count as f32 / 8.0).sqrt().ceil().max(1.0) as usize;
+    let column_count = columns * columns;
+    (0..count)
+        .map(|i| {
+            let column = i % column_count;
+            let layer = i / column_count;
+            let x = (column % columns) as f32 * 1.05;
+            let z = (column / columns) as f32 * 1.05;
+            let (mut body, y) = if capsule {
+                (make_body(x, 1.01 + layer as f32 * 2.02, z, 1.0), 1.01 + layer as f32 * 2.02)
+            } else {
+                (make_body(x, 0.51 + layer as f32 * 1.02, z, 1.0), 0.51 + layer as f32 * 1.02)
+            };
+            body.position[1] = y;
+            if capsule {
+                body.shape_type = shape_type::CAPSULE;
+                body.radius = 0.5;
+                body.half_extents = [0.5, 0.0, 0.0];
+            } else {
+                body.shape_type = shape_type::BOX;
+                body.radius = 0.0;
+                body.half_extents = [0.5; 3];
+            }
+            body
+        })
+        .collect()
+}
+
 struct FrameSample {
     broad_ms: f32,
     narrow_ms: f32,
@@ -96,6 +155,15 @@ struct FrameSample {
 }
 
 fn run_scenario(name: &str, bodies: Vec<PhysicsBody>, frames: u32) {
+    run_scenario_with_plane(name, bodies, frames, None);
+}
+
+fn run_scenario_with_plane(
+    name: &str,
+    bodies: Vec<PhysicsBody>,
+    frames: u32,
+    plane: Option<PlaneDesc>,
+) {
     let count = bodies.len();
     let plugin_api = get_plugin_api();
 
@@ -123,6 +191,10 @@ fn run_scenario(name: &str, bodies: Vec<PhysicsBody>, frames: u32) {
         return;
     }
     let physics_api = unsafe { &*(physics_api_ptr as *const PhysicsAPI) };
+
+    if let Some(plane) = plane {
+        (physics_api.add_plane)(instance, &plane);
+    }
 
     for body in &bodies {
         (physics_api.add_body)(instance, body as *const PhysicsBody);
@@ -203,17 +275,47 @@ fn main() {
     println!("Доступно ядер (used by batch_integrate): {}\n", cores);
 
     let body_counts = [100usize, 1_000, 5_000, 10_000];
-    let frames = 300u32;
+    let frames = std::env::var("PHYSICS_BENCH_FRAMES")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(300);
+    println!("Измеряемых кадров на сцену: {}\n", frames);
 
     for &count in &body_counts {
         run_scenario("Разрежённая сцена", spawn_sparse(count), frames);
     }
 
+    // Isolate the size-dependent broad-phase case: one large static sphere
+    // plus ordinary sparse bodies. The old global neighbor radius made every
+    // occupied cell scan a 21x21-cell window for this 20 m collider.
+    run_scenario(
+        "Разрежённая сцена + крупный объект",
+        spawn_sparse_with_large_collider(1_000),
+        frames,
+    );
+    run_scenario(
+        "Разрежённая сцена + объект на всю область",
+        spawn_sparse_with_world_spanning_collider(1_000),
+        frames,
+    );
+    run_scenario(
+        "Разрежённая сцена + длинная повёрнутая коробка",
+        spawn_sparse_with_large_box(1_000),
+        frames,
+    );
+
     for &count in &body_counts {
-        run_scenario("Плотная сетка (пол из кубов)", spawn_dense_grid(count), frames);
+        run_scenario("Плотная сетка (сферы)", spawn_dense_grid(count), frames);
     }
 
     for &count in &[100usize, 500, 1_000] {
         run_scenario("Падающая куча", spawn_falling_pile(count), frames);
+    }
+
+    for &count in &[100usize, 500, 1_000] {
+        let floor = PlaneDesc { friction: 0.5, restitution: 0.4, ..Default::default() };
+        run_scenario_with_plane("Куча box + пол", spawn_shape_pile(count, false), frames, Some(floor));
+        run_scenario_with_plane("Куча capsule + пол", spawn_shape_pile(count, true), frames, Some(floor));
     }
 }
