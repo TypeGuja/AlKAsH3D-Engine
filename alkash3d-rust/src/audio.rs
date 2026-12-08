@@ -1232,6 +1232,11 @@ impl AudioEngine {
     pub fn active_voice_count(&self) -> usize {
         self.active.len()
     }
+
+    /// True while the playback voice returned for this handle is still active.
+    pub fn is_sound_playing(&self, handle: SoundHandle) -> bool {
+        self.active.contains_key(&handle.0)
+    }
 }
 
 impl Drop for AudioEngine {
