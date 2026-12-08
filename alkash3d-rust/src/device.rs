@@ -51,10 +51,13 @@ impl D3D12Device {
             // /D3D12GetDebugInterface вернёт ошибку) — тогда просто
             // продолжаем без валидации, как раньше.
             let mut debug: Option<ID3D12Debug> = None;
-            // ИЗМЕНЕНО (FPS): в release валидация каждого вызова стоила
-            // заметную часть CPU-кадра. Теперь она включена в debug-сборке
-            // или в release по ALKASH3D_DEBUG_LAYER=1 (для диагностики).
-            let want_debug = cfg!(debug_assertions) || std::env::var_os("ALKASH3D_DEBUG_LAYER").is_some();
+            // По умолчанию подробная проверка включена в debug-сборке и
+            // отключена в release. Переменная 1 принудительно включает её,
+            // а 0 позволяет отключить даже в debug для интерактивных демо.
+            let want_debug = match std::env::var("ALKASH3D_DEBUG_LAYER") {
+                Ok(value) => value != "0",
+                Err(_) => cfg!(debug_assertions),
+            };
             match if want_debug { D3D12GetDebugInterface(&mut debug) } else { Err(windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL)) } {
                 Ok(()) => {
                     if let Some(debug) = debug {

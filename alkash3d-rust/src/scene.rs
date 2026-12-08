@@ -445,6 +445,17 @@ impl Scene {
         });
         out
     }
+
+    /// Все ссылки на меши из живых компонентов рендерера, включая временно
+    /// скрытые сущности. Используется для безопасной проверки освобождения.
+    pub fn referenced_mesh_indices(&self) -> Vec<usize> {
+        self.mesh_renderers
+            .data
+            .iter()
+            .flatten()
+            .map(|renderer| renderer.mesh_index)
+            .collect()
+    }
 }
 
 impl Default for Scene {
