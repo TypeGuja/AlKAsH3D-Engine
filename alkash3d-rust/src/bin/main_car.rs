@@ -21,12 +21,16 @@
 //! физика по-прежнему честно используется в сцене — просто для бочек, а не
 //! для машины.
 
-use alkash3d_rs::engine::AlkashEngine;
+use alkash3d_rs::engine::{
+    calculate_engine_exhaust_flow, AlkashEngine, CombustionEquilibriumConditions,
+    CombustionKineticsConditions,
+    ElementalFuelFormula, EngineCycleParameters, Nasa9Gas, Nasa9Thermo,
+};
 use alkash3d_rs::input::keys;
 use alkash3d_rs::math::{Quat, Vec3};
 use alkash3d_rs::scene::EntityId;
 use alkash3d_rs::car_sim::WallAabb;
-use alkash3d_rs::car_physics::{CarInput, CarPhysicsParams, CarPhysicsState};
+use alkash3d_rs::car_physics::{resolve_directional_drive_control, CarInput, CarPhysicsParams, CarPhysicsState};
 use alkash3d_rs::{proc_textures, PhysicsBody, PhysicsConfig, PlaneDesc};
 use std::f32::consts::FRAC_PI_2;
 use std::time::Instant;
@@ -64,7 +68,10 @@ const CAR_START_YAW: f32 = FRAC_PI_2;
 /// разрешено сесть по E.
 const ENTER_CAR_DISTANCE: f32 = 2.6;
 
-const INERTIAL_DLL_PATH: &str = "../alkash3d-inertial/target/x86_64-pc-windows-gnu/release/inertial.dll";
+const INERTIAL_DLL_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../alkash3d-inertial/target/x86_64-pc-windows-gnu/release/inertial.dll",
+);
 
 /// Текущий режим игрока — определяет, что делают WASD/стрелки и откуда
 /// берётся позиция камеры в `run_loop`.
@@ -138,6 +145,7 @@ fn yaw_to_quat(yaw: f32) -> [f32; 4] {
 /// после `engine.update()`, используется камерой/UI между кадрами вместо
 /// повторных FFI-вызовов `get_physics_body`).
 struct PlayerCar {
+    entity: EntityId,
     wheel_entities: [EntityId; 4],
     dims: CarDimensions,
     body_id: i32,
@@ -153,15 +161,13 @@ struct PlayerCar {
     collision_radius: f32,
     phys_state: CarPhysicsState,
     phys_params: CarPhysicsParams,
-    /// Накопленный угол вращения колёс для визуального качения — то же
-    /// самое, что было `CarState::wheel_spin`, но теперь честно считается
-    /// из РЕАЛЬНОЙ продольной скорости физического тела, а не из
-    /// кинематического `speed`.
-    wheel_spin: f32,
+    engine_rpm: f32,
+    engine_gear: usize,
     /// Снимок последнего прочитанного состояния тела — см. комментарий у
     /// структуры выше.
     cached_position: Vec3,
     cached_forward: Vec3,
+    cached_velocity_m_s: Vec3,
     /// Реальная скорость вдоль курса (м/с, для HUD/лога) — проекция
     /// вектора скорости тела на `cached_forward`.
     cached_speed: f32,
@@ -173,6 +179,221 @@ impl PlayerCar {
         let dz = self.cached_position.z - pos.z;
         (dx * dx + dz * dz).sqrt()
     }
+}
+
+const GASOLINE_IDLE_RPM: f32 = 850.0;
+const GASOLINE_REDLINE_RPM: f32 = 6_200.0;
+const GASOLINE_GEAR_RATIOS: [f32; 5] = [3.5, 2.1, 1.4, 1.0, 0.78];
+const GASOLINE_FINAL_DRIVE: f32 = 4.1;
+const GASOLINE_WHEEL_RADIUS_M: f32 = 0.33;
+
+/// Настраиваемая бензиновая модель демонстрационной машины. Передача
+/// связывает обороты с колёсами, а сцепление позволяет мотору раскручиваться
+/// на месте. Топливная энергия задаёт доступную тягу через КПД и потери.
+fn update_gasoline_engine(car: &mut PlayerCar, speed_m_s: f32, throttle: f32, dt: f32) -> EngineCycleParameters {
+    let throttle = throttle.abs().clamp(0.0, 1.0);
+    let speed = speed_m_s.abs();
+    let current_ratio = GASOLINE_GEAR_RATIOS[car.engine_gear];
+    let wheel_rpm = speed / GASOLINE_WHEEL_RADIUS_M * current_ratio
+        * GASOLINE_FINAL_DRIVE * 60.0 / std::f32::consts::TAU;
+    if wheel_rpm > 5_500.0 && car.engine_gear + 1 < GASOLINE_GEAR_RATIOS.len() {
+        car.engine_gear += 1;
+    } else if car.engine_gear > 0 {
+        let lower_ratio = GASOLINE_GEAR_RATIOS[car.engine_gear - 1];
+        let lower_gear_rpm = speed / GASOLINE_WHEEL_RADIUS_M * lower_ratio
+            * GASOLINE_FINAL_DRIVE * 60.0 / std::f32::consts::TAU;
+        if wheel_rpm < 2_000.0 && lower_gear_rpm < 5_500.0 {
+            car.engine_gear -= 1;
+        }
+    }
+    let ratio = GASOLINE_GEAR_RATIOS[car.engine_gear];
+    let wheel_locked_rpm = speed / GASOLINE_WHEEL_RADIUS_M * ratio
+        * GASOLINE_FINAL_DRIVE * 60.0 / std::f32::consts::TAU;
+    let clutch = (speed / 2.5).clamp(0.0, 1.0);
+    let free_rpm = GASOLINE_IDLE_RPM + throttle * (GASOLINE_REDLINE_RPM - GASOLINE_IDLE_RPM);
+    let target_rpm = (free_rpm * (1.0 - clutch) + wheel_locked_rpm * clutch)
+        .clamp(GASOLINE_IDLE_RPM, GASOLINE_REDLINE_RPM);
+    let response = 1.0 - (-8.0 * dt.max(0.0)).exp();
+    car.engine_rpm += (target_rpm - car.engine_rpm) * response;
+    car.engine_rpm = car.engine_rpm.clamp(GASOLINE_IDLE_RPM, GASOLINE_REDLINE_RPM);
+
+    EngineCycleParameters {
+        fuel: ElementalFuelFormula::gasoline_isooctane(),
+        cylinder_count: 4,
+        displacement_per_cylinder_m3: 0.0004,
+        strokes_per_cycle: 4,
+        rpm: f64::from(car.engine_rpm),
+        volumetric_efficiency: 0.82,
+        // Near-stoichiometric calibration: lambda falls from 1.03 at light
+        // load to 1.005 at full load, without pretending this model resolves
+        // rich-burn flame chemistry or misfire.
+        excess_air_ratio: 1.03 - 0.025 * f64::from(throttle),
+        intake_temperature_k: 300.0,
+        intake_pressure_pa: 28_000.0 + f64::from(throttle) * 72_000.0,
+        requested_burn_fraction: 1.0,
+        carbon_to_co_fraction: 0.0,
+        // Small calibration value for a generic port-injected petrol engine;
+        // replace it with measured data for a specific engine.
+        carbon_to_soot_fraction: gasoline_soot_fraction(),
+    }
+}
+
+/// Optional stress value for profiling smoke rendering. The ordinary demo
+/// keeps its low-soot calibration; the override is read once at startup.
+fn gasoline_soot_fraction() -> f64 {
+    static VALUE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("ALKASH3D_SMOKE_STRESS")
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(0.0, 0.05))
+            .unwrap_or(0.0001)
+    })
+}
+
+/// Extend detailed exhaust-particle lifetime for repeatable plume stress
+/// runs. Normal gameplay keeps the five-second default; the diagnostic value
+/// is bounded to avoid exceeding the exhaust store's capacity.
+fn exhaust_stress_maximum_age_s() -> f32 {
+    std::env::var("ALKASH3D_SMOKE_MAX_AGE_S")
+        .ok()
+        .and_then(|value| value.parse::<f32>().ok())
+        .filter(|value| value.is_finite())
+        .map(|value| value.clamp(5.0, 60.0))
+        .unwrap_or(5.0)
+}
+
+/// Переводит рассчитанную тепловую мощность сгорания в силу на задней оси.
+/// КПД и предел момента — калибровки этой условной машины, а не универсальные
+/// константы для всех ДВС.
+fn gasoline_drive_force(flow: &alkash3d_rs::engine::EngineExhaustFlow, rpm: f32, speed_m_s: f32, throttle: f32, gear: usize) -> f32 {
+    // Indicated efficiency is applied before mechanical friction. Using a
+    // brake efficiency here and subtracting friction below counted that loss
+    // twice. These remain calibration values for the generic demo engine.
+    const INDICATED_THERMAL_EFFICIENCY: f64 = 0.34;
+    const FRICTION_AND_ACCESSORY_POWER_W: f64 = 2_000.0;
+    const DRIVETRAIN_EFFICIENCY: f32 = 0.90;
+    const PEAK_TORQUE_NM: f32 = 145.0;
+    let throttle = throttle.abs().clamp(0.0, 1.0);
+    if throttle <= 0.01 { return 0.0; }
+
+    let shaft_power_w = (flow.chemical_power_w * INDICATED_THERMAL_EFFICIENCY
+        - FRICTION_AND_ACCESSORY_POWER_W).max(0.0);
+    let angular_speed = f64::from(rpm.max(1.0)) * std::f64::consts::PI / 30.0;
+    let chemistry_torque_nm = (shaft_power_w / angular_speed) as f32;
+    let torque_shape = if rpm < 3_500.0 {
+        0.72 + 0.28 * ((rpm - GASOLINE_IDLE_RPM) / (3_500.0 - GASOLINE_IDLE_RPM)).clamp(0.0, 1.0)
+    } else {
+        1.0 - 0.22 * ((rpm - 3_500.0) / (GASOLINE_REDLINE_RPM - 3_500.0)).clamp(0.0, 1.0)
+    };
+    let engine_torque_nm = chemistry_torque_nm.min(PEAK_TORQUE_NM * torque_shape);
+    let clutch = 0.25 + 0.75 * (speed_m_s.abs() / 2.5).clamp(0.0, 1.0);
+    let wheel_force = engine_torque_nm
+        * GASOLINE_GEAR_RATIOS[gear]
+        * GASOLINE_FINAL_DRIVE
+        * DRIVETRAIN_EFFICIENCY
+        / GASOLINE_WHEEL_RADIUS_M
+        * clutch;
+    wheel_force.max(0.0)
+}
+
+/// Оценивает энергию, уносимую горячим выхлопом, и динамическое давление
+/// у выхода трубы. Доли энергии и геометрия трубы — явные калибровки этой
+/// демонстрационной машины; расход и состав берутся из цикла сгорания.
+fn gasoline_tailpipe_state(
+    flow: &alkash3d_rs::engine::EngineExhaustFlow,
+    throttle: f32,
+) -> (f32, f32, f32) {
+    const AMBIENT_PRESSURE_PA: f64 = 101_325.0;
+    const EXHAUST_TUBE_DIAMETER_M: f64 = 0.05;
+    let load = f64::from(throttle.abs().clamp(0.0, 1.0));
+    let mass_flow = flow.total_exhaust_mass_kg_per_second.max(0.0);
+    // This is the calibrated share of released fuel energy carried out as
+    // sensible exhaust enthalpy; gas temperature itself is solved from the
+    // species NASA9 enthalpies below, rather than a fixed bulk cp.
+    let exhaust_energy_fraction = 0.15 + 0.25 * load;
+    let exhaust_power = flow.chemical_power_w.max(0.0) * exhaust_energy_fraction;
+    let temperature_k = solve_exhaust_temperature_k(flow, exhaust_power);
+
+    let total_moles = flow.gas_moles_per_second.total()
+        + flow.unburned_fuel_moles_per_second;
+    let mean_molar_mass = if total_moles > 1.0e-12 {
+        flow.gas_mass_kg_per_second / total_moles
+    } else {
+        0.028_965_2
+    };
+    let density = AMBIENT_PRESSURE_PA * mean_molar_mass
+        / (8.314_462_618_153_24 * temperature_k);
+    let area = std::f64::consts::PI * EXHAUST_TUBE_DIAMETER_M.powi(2) * 0.25;
+    let velocity = if density > 1.0e-9 && area > 0.0 {
+        mass_flow / (density * area)
+    } else {
+        0.0
+    };
+    (
+        temperature_k as f32,
+        // At an open tailpipe the static pressure approaches ambient; the
+        // jet's momentum belongs in parcel velocity, not static pressure.
+        AMBIENT_PRESSURE_PA as f32,
+        velocity as f32,
+    )
+}
+
+fn solve_exhaust_temperature_k(
+    flow: &alkash3d_rs::engine::EngineExhaustFlow,
+    sensible_power_w: f64,
+) -> f64 {
+    const AMBIENT_TEMPERATURE_K: f64 = 293.15;
+    const MAX_TEMPERATURE_K: f64 = 1_300.0;
+    if !sensible_power_w.is_finite() || sensible_power_w <= 0.0
+        || flow.total_exhaust_mass_kg_per_second <= 1.0e-12
+    {
+        return AMBIENT_TEMPERATURE_K;
+    }
+
+    let gases = flow.gas_moles_per_second;
+    let non_gas_heat_capacity_rate = flow.unburned_fuel_mass_kg_per_second.max(0.0) * 2_200.0
+        + flow.soot_mass_kg_per_second.max(0.0) * 700.0
+        + flow.solid_residue_mass_kg_per_second.max(0.0) * 800.0;
+    let species = [
+        (gases.carbon_dioxide, Nasa9Gas::CarbonDioxide),
+        (gases.water_vapor, Nasa9Gas::WaterVapor),
+        (gases.hydrogen, Nasa9Gas::Hydrogen),
+        (gases.oxygen, Nasa9Gas::Oxygen),
+        (gases.nitrogen, Nasa9Gas::Nitrogen),
+        (gases.nitric_oxide, Nasa9Gas::NitricOxide),
+        (gases.nitrogen_dioxide, Nasa9Gas::NitrogenDioxide),
+        (gases.argon, Nasa9Gas::Argon),
+        (gases.carbon_monoxide, Nasa9Gas::CarbonMonoxide),
+    ];
+    let thermochemistry = species.map(|(moles_per_second, gas)| {
+        (moles_per_second.max(0.0), Nasa9Thermo::from_common_gas(gas))
+    });
+    let sensible_enthalpy_rate = |temperature_k: f64| {
+        thermochemistry.iter().fold(
+            non_gas_heat_capacity_rate * (temperature_k - AMBIENT_TEMPERATURE_K),
+            |total, (moles, thermo)| {
+            let at_temperature = thermo.sensible_enthalpy(temperature_k).unwrap_or(0.0);
+            let at_ambient = thermo.sensible_enthalpy(AMBIENT_TEMPERATURE_K).unwrap_or(0.0);
+            total + moles * (at_temperature - at_ambient)
+        })
+    };
+
+    let mut low = AMBIENT_TEMPERATURE_K;
+    let mut high = MAX_TEMPERATURE_K;
+    if sensible_enthalpy_rate(high) <= sensible_power_w {
+        return high;
+    }
+    for _ in 0..28 {
+        let midpoint = 0.5 * (low + high);
+        if sensible_enthalpy_rate(midpoint) < sensible_power_w {
+            low = midpoint;
+        } else {
+            high = midpoint;
+        }
+    }
+    0.5 * (low + high)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -196,6 +417,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(e) = engine.init() {
         eprintln!("[MAIN_CAR] Failed to initialize engine: {:?}", e);
         return Err(e.into());
+    }
+    engine.exhaust_environment.maximum_age_s = exhaust_stress_maximum_age_s();
+    if std::env::var_os("ALKASH3D_SMOKE_MAX_AGE_S").is_some() {
+        println!(
+            "[MAIN_CAR] Подробные частицы выхлопа хранятся {:.1} с (ALKASH3D_SMOKE_MAX_AGE_S).",
+            engine.exhaust_environment.maximum_age_s,
+        );
     }
 
     setup_ground(&mut engine);
@@ -337,15 +565,14 @@ fn setup_garage(engine: &mut AlkashEngine) -> Vec<WallAabb> {
 /// катаются бочки (см. `setup_yard_props`), не под всей площадкой и не под
 /// машиной (машина больше не физическое тело, см. шапку файла) — гораздо
 /// меньшая зона, чем в исторической версии этого файла.
-const BARREL_FLOOR_HALF: f32 = 4.0;
-const BARREL_FLOOR_CENTER_X: f32 = 4.0;
-const BARREL_FLOOR_CENTER_Z: f32 = 5.0;
+const BARREL_PROP_CENTER_X: f32 = 4.0;
+const BARREL_PROP_CENTER_Z: f32 = 5.0;
 
 fn setup_barrel_physics(engine: &mut AlkashEngine) {
     println!("\n[MAIN_CAR] Loading Inertial physics plugin (для бочек)...");
 
     let config = PhysicsConfig {
-        max_bodies: 256,
+        max_bodies: 64,
         world_size: 100.0,
         cell_size: 4.0,
         solver_iterations: 8,
@@ -367,10 +594,10 @@ fn setup_barrel_physics(engine: &mut AlkashEngine) {
     // земля двора была ЧИСТО визуальным мешем (`setup_ground` выше) — ни
     // один физический raycast её бы не увидел, подвеска машины опиралась
     // ТОЛЬКО на жёстко зашитый `GROUND_Y`. Бесконечная полупространственная
-    // плоскость (см. `PlaneDesc`) покрывает ВЕСЬ двор одним статичным
-    // коллайдером — в отличие от сеточного "пола" из сфер под бочками ниже
-    // (`BARREL_FLOOR_HALF` — маленькая локальная зона, спроектированная
-    // под конкретно бочки, а не под весь мир, по которому ездит машина).
+    // плоскость покрывает весь двор одним статичным коллайдером и заменяет
+    // прежнюю сетку из 81 неподвижной сферы. Дублирующие сферы увеличивали
+    // число пар для narrow phase, хотя PlaneDesc уже поддерживает пол,
+    // машину и бочки.
     if engine.add_physics_plane(&PlaneDesc {
         normal: [0.0, 1.0, 0.0],
         point: [0.0, GROUND_Y, 0.0],
@@ -379,20 +606,7 @@ fn setup_barrel_physics(engine: &mut AlkashEngine) {
     }).is_none() {
         eprintln!("[MAIN_CAR] WARNING: не удалось добавить физическую плоскость земли (вырожденная нормаль?) — подвеска машины откатится на приближение GROUND_Y");
     }
-
-    const SPACING: f32 = 0.9; // < 2*IMPLICIT_RADIUS(0.5) — с нахлёстом, без щелей
-    let steps = (2.0 * BARREL_FLOOR_HALF / SPACING) as i32;
-    let mut created = 0;
-    for ix in 0..=steps {
-        let x = BARREL_FLOOR_CENTER_X - BARREL_FLOOR_HALF + ix as f32 * SPACING;
-        for iz in 0..=steps {
-            let z = BARREL_FLOOR_CENTER_Z - BARREL_FLOOR_HALF + iz as f32 * SPACING;
-            if engine.add_sphere_body(x, GROUND_Y, z, 0.0).is_some() {
-                created += 1;
-            }
-        }
-    }
-    println!("[MAIN_CAR] ✓ Физический пол под бочками: {} опорных сфер", created);
+    println!("[MAIN_CAR] ✓ Физический пол: одна бесконечная плоскость");
 }
 
 /// ДОБАВЛЕНО (после первого тестового запуска — одна из бочек, созданных
@@ -461,10 +675,10 @@ fn setup_yard_props(engine: &mut AlkashEngine, car: &PlayerCar) {
         let barrel_mesh = engine.add_cylinder_textured(0.38, 0.85, 14, 1.4, [1.0, 1.0, 1.0, 1.0], barrel_srv, 0.7, 0.15);
 
         let barrel_positions = [
-            (BARREL_FLOOR_CENTER_X - 1.0, 2.6, BARREL_FLOOR_CENTER_Z - 1.0),
-            (BARREL_FLOOR_CENTER_X + 0.6, 3.4, BARREL_FLOOR_CENTER_Z + 0.4),
-            (BARREL_FLOOR_CENTER_X - 0.4, 4.2, BARREL_FLOOR_CENTER_Z + 1.2),
-            (BARREL_FLOOR_CENTER_X + 1.2, 3.0, BARREL_FLOOR_CENTER_Z - 0.6),
+            (BARREL_PROP_CENTER_X - 1.0, 2.6, BARREL_PROP_CENTER_Z - 1.0),
+            (BARREL_PROP_CENTER_X + 0.6, 3.4, BARREL_PROP_CENTER_Z + 0.4),
+            (BARREL_PROP_CENTER_X - 0.4, 4.2, BARREL_PROP_CENTER_Z + 1.2),
+            (BARREL_PROP_CENTER_X + 1.2, 3.0, BARREL_PROP_CENTER_Z - 0.6),
         ];
         for (x, y, z) in barrel_positions {
             spawn_barrel(engine, barrel_mesh, x, y, z);
@@ -599,6 +813,7 @@ fn spawn_player_car(engine: &mut AlkashEngine, start_pos: Vec3, start_yaw: f32) 
     println!("✅ Car ready at ({:.1}, {:.1}, {:.1}), yaw={:.2}", start_pos.x, dims.root_y, start_pos.z, start_yaw);
 
     PlayerCar {
+        entity,
         wheel_entities,
         dims,
         body_id,
@@ -607,10 +822,12 @@ fn spawn_player_car(engine: &mut AlkashEngine, start_pos: Vec3, start_yaw: f32) 
             + dims.chassis_half[2] * dims.chassis_half[2])
             .sqrt(),
         phys_state: CarPhysicsState::default(),
-        phys_params: CarPhysicsParams::default(),
-        wheel_spin: 0.0,
+        phys_params: CarPhysicsParams { wheel_radius_m: dims.wheel_radius, ..CarPhysicsParams::default() },
+        engine_rpm: GASOLINE_IDLE_RPM,
+        engine_gear: 0,
         cached_position: Vec3::new(start_pos.x, dims.root_y, start_pos.z),
         cached_forward: Vec3::new(start_yaw.sin(), 0.0, start_yaw.cos()),
+        cached_velocity_m_s: Vec3::ZERO,
         cached_speed: 0.0,
     }
 }
@@ -708,7 +925,13 @@ fn run_loop(engine: &mut AlkashEngine, mut car: PlayerCar, garage_walls: Vec<Wal
     let mut fps_window_start = Instant::now();
     let mut fps_window_frames: u32 = 0;
 
-    let mut mode = PlayerMode::Walking;
+    // Необязательный автоматический прогон двигателя: позволяет наблюдать
+    // холостой ход, частичную и полную нагрузку без нажатия клавиш.
+    let engine_sweep = std::env::var_os("ALKASH3D_ENGINE_SWEEP").is_some();
+    let mut mode = if engine_sweep { PlayerMode::Driving } else { PlayerMode::Walking };
+    if engine_sweep {
+        println!("[MAIN_CAR] Автопрогон двигателя: 2 с холостой ход, 4 с частичная нагрузка, 4 с полная нагрузка, затем сброс газа.");
+    }
     let mut near_car_prompted = false;
     let mut chase_look_offset = 0.0f32;
 
@@ -720,6 +943,47 @@ fn run_loop(engine: &mut AlkashEngine, mut car: PlayerCar, garage_walls: Vec<Wal
     engine.camera.target = Vec3::new(CAR_START_X, EYE_HEIGHT - 0.3, CAR_START_Z);
 
     let rot_speed = 2.0;
+    let initial_engine = update_gasoline_engine(&mut car, 0.0, 0.0, 0.0);
+    let mut equilibrium_temperature_k = 1_900.0_f64;
+    let thermal_nox_available = engine.physics.as_ref()
+        .is_some_and(|physics| physics.has_thermal_nox_model());
+    if !thermal_nox_available {
+        eprintln!("[MAIN_CAR] В загруженном Inertial нет thermal-NOx экспорта; включён прежний равновесный расчёт.");
+    }
+    let combustion_ready = match engine.register_combustion_engine(
+        car.entity,
+        initial_engine,
+        [0.0, -0.30, -2.0],
+        720.0,
+        110_000.0,
+    ) {
+        Ok(()) => match engine.set_combustion_equilibrium_conditions(
+            car.entity,
+            Some(CombustionEquilibriumConditions {
+                temperature_k: equilibrium_temperature_k,
+                pressure_pa: 4_000_000.0,
+            }),
+        ) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("[MAIN_CAR] Не удалось включить расчёт состава выхлопа: {error}");
+                false
+            }
+        },
+        Err(error) => {
+            eprintln!("[MAIN_CAR] Не удалось зарегистрировать двигатель: {error}");
+            false
+        }
+    };
+    if combustion_ready {
+        println!("[MAIN_CAR] Расчёт выхлопа включён: 1.6 л, 4 цилиндра; параметры двигателя — калибровочные.");
+        if std::env::var_os("ALKASH3D_SMOKE_STRESS").is_some() {
+            println!("[MAIN_CAR] Стресс-тест дыма: доля углерода в саже {:.4}% (ALKASH3D_SMOKE_STRESS).", gasoline_soot_fraction() * 100.0);
+        }
+    }
+    let mut last_engine_report_s = 0.0f32;
+    let mut physics_phase_max_ms = [0.0_f32; 3];
+    let (mut tailpipe_temperature_k, mut tailpipe_pressure_pa) = (720.0f32, 101_325.0f32);
 
     while engine.is_running() {
         engine.process_messages();
@@ -827,24 +1091,126 @@ fn run_loop(engine: &mut AlkashEngine, mut car: PlayerCar, garage_walls: Vec<Wal
         // честно обновляет `sync_physics_transforms()` (тоже внутри
         // `engine.update()`) — руками через `set_entity_transform` здесь
         // ничего не выставляем, в отличие от старой кинематической версии.
-        if car.body_id >= 0 {
-            let input = if mode == PlayerMode::Driving {
-                let throttle = if engine.input.is_down(keys::W) { 1.0 }
-                    else if engine.input.is_down(keys::S) { -1.0 }
-                    else { 0.0 };
-                let steer = if engine.input.is_down(keys::A) { -1.0 }
-                    else if engine.input.is_down(keys::D) { 1.0 }
-                    else { 0.0 };
-                let handbrake = engine.input.is_down(keys::R);
-                CarInput { throttle, steer, handbrake }
+        let driving_input = if mode == PlayerMode::Driving {
+            let requested_direction = if engine.input.is_down(keys::W) { 1.0 }
+                else if engine.input.is_down(keys::S) { -1.0 }
+                else { 0.0 };
+            let (throttle, brake) =
+                resolve_directional_drive_control(requested_direction, car.cached_speed);
+            let steer = if engine.input.is_down(keys::A) { -1.0 }
+                else if engine.input.is_down(keys::D) { 1.0 }
+                else { 0.0 };
+            let handbrake = engine.input.is_down(keys::R);
+            CarInput { throttle, steer, handbrake, brake }
+        } else {
+            CarInput::default()
+        };
+        let driving_input = if engine_sweep {
+            let phase_s = time.rem_euclid(14.0);
+            let throttle = if (2.0..6.0).contains(&phase_s) {
+                0.45
+            } else if (6.0..10.0).contains(&phase_s) {
+                1.0
             } else {
-                CarInput::default()
+                0.0
             };
+            CarInput { throttle, steer: 0.0, handbrake: false, brake: 0.0 }
+        } else {
+            driving_input
+        };
+        if combustion_ready {
+            let current_speed = car.cached_speed;
+            let load = f64::from(driving_input.throttle.abs().clamp(0.0, 1.0));
+            let target_equilibrium_temperature_k = ((1_900.0 + 350.0 * load) / 50.0).round() * 50.0;
+            if (target_equilibrium_temperature_k - equilibrium_temperature_k).abs() >= 50.0 {
+                if let Err(error) = engine.set_combustion_equilibrium_conditions(
+                    car.entity,
+                    Some(CombustionEquilibriumConditions {
+                        temperature_k: target_equilibrium_temperature_k,
+                        pressure_pa: 4_000_000.0,
+                    }),
+                ) {
+                    eprintln!("[MAIN_CAR] Не удалось обновить температуру горения: {error}");
+                } else {
+                    equilibrium_temperature_k = target_equilibrium_temperature_k;
+                }
+            }
+            let parameters = update_gasoline_engine(
+                &mut car,
+                current_speed,
+                driving_input.throttle,
+                dt,
+            );
+            if let Err(error) = engine.set_combustion_engine_parameters(car.entity, parameters) {
+                eprintln!("[MAIN_CAR] Не удалось обновить режим двигателя: {error}");
+            }
+            let hot_residence_time_s = f64::from(
+                (40.0_f32 / 360.0) * 60.0 / car.engine_rpm.max(500.0),
+            );
+            if thermal_nox_available {
+                if let Err(error) = engine.set_combustion_kinetics_conditions(
+                    car.entity,
+                    Some(CombustionKineticsConditions { hot_residence_time_s }),
+                ) {
+                    eprintln!("[MAIN_CAR] Модель времени образования NO недоступна: {error}");
+                }
+            }
+            let exhaust_flow = if thermal_nox_available {
+                engine.combustion_engine_exhaust_flow(car.entity)
+            } else {
+                calculate_engine_exhaust_flow(parameters, Some(CombustionEquilibriumConditions {
+                    temperature_k: equilibrium_temperature_k,
+                    pressure_pa: 4_000_000.0,
+                }))
+            };
+            match exhaust_flow {
+                Ok(flow) => {
+                    car.phys_params.engine_force = gasoline_drive_force(
+                        &flow,
+                        car.engine_rpm,
+                        car.cached_speed,
+                        driving_input.throttle,
+                        car.engine_gear,
+                    ) * 0.5;
+                    let (temperature_k, pressure_pa, jet_speed_m_s) =
+                        gasoline_tailpipe_state(&flow, driving_input.throttle);
+                    tailpipe_temperature_k = temperature_k;
+                    tailpipe_pressure_pa = pressure_pa;
+                    let exhaust_velocity = car.cached_velocity_m_s
+                        - car.cached_forward * jet_speed_m_s;
+                    if let Err(error) = engine.set_combustion_engine_tailpipe(
+                        car.entity,
+                        [0.0, -0.30, -2.0],
+                        Some([exhaust_velocity.x, exhaust_velocity.y, exhaust_velocity.z]),
+                        tailpipe_temperature_k,
+                        tailpipe_pressure_pa,
+                    ) {
+                        eprintln!("[MAIN_CAR] Не удалось обновить состояние выхлопной трубы: {error}");
+                    }
+                    if let Err(error) = engine.set_combustion_engine_exhaust_geometry(
+                        car.entity,
+                        0.05,
+                        2.0 * car.dims.chassis_half[0],
+                        2.0 * car.dims.chassis_half[2],
+                        [car.cached_velocity_m_s.x, car.cached_velocity_m_s.y,
+                            car.cached_velocity_m_s.z],
+                    ) {
+                        eprintln!("[MAIN_CAR] Не удалось обновить геометрию выхлопа: {error}");
+                    }
+                }
+                Err(error) => {
+                    car.phys_params.engine_force = 0.0;
+                    eprintln!("[MAIN_CAR] Не удалось рассчитать мощность двигателя: {error}");
+                }
+            }
+        }
+
+        if car.body_id >= 0 {
             car.phys_state.step(
                 engine,
                 car.body_id,
                 &car.wheel_local_positions,
-                input,
+                driving_input,
                 &car.phys_params,
                 GROUND_Y,
                 dt,
@@ -859,6 +1225,65 @@ fn run_loop(engine: &mut AlkashEngine, mut car: PlayerCar, garage_walls: Vec<Wal
             [engine.camera.position.x, engine.camera.position.y, engine.camera.position.z],
             view_proj.to_cols_array(),
         );
+
+        if let Some(stats) = engine.physics_stats() {
+            physics_phase_max_ms[0] = physics_phase_max_ms[0].max(stats.broad_phase_time_ms);
+            physics_phase_max_ms[1] = physics_phase_max_ms[1].max(stats.narrow_phase_time_ms);
+            physics_phase_max_ms[2] = physics_phase_max_ms[2].max(stats.solver_time_ms);
+        }
+
+        if combustion_ready && time - last_engine_report_s >= 2.0 {
+            last_engine_report_s = time;
+            let update_timing = engine.take_update_breakdown();
+            println!(
+                "[TIMING] update max за окно: выхлоп {:.2} мс (пакеты {:.2} / {} обновлено, архив {:.2} / {} пакетов, фон {:.2}; деталей {}, архив {} ячеек по {:.1} м), горение {:.2} мс, тепловые тела {:.2} мс, физика {:.2} мс [макс. фазы broad {:.3}, narrow {:.3}, solver {:.3} мс], синхронизация {:.2} мс",
+                update_timing.exhaust_ms,
+                update_timing.exhaust_plume_ms,
+                update_timing.exhaust_integrated_parcels,
+                update_timing.exhaust_retire_ms,
+                update_timing.exhaust_retired_parcels,
+                update_timing.exhaust_background_ms,
+                engine.exhaust.parcels().len(),
+                engine.exhaust.background_cell_count(),
+                engine.exhaust.background_cell_size_m(),
+                update_timing.combustion_ms,
+                update_timing.thermal_ms,
+                update_timing.physics_ms,
+                physics_phase_max_ms[0],
+                physics_phase_max_ms[1],
+                physics_phase_max_ms[2],
+                update_timing.sync_physics_ms,
+            );
+            physics_phase_max_ms = [0.0; 3];
+            if let Ok(flow) = engine.combustion_engine_exhaust_flow(car.entity) {
+                let gases = flow.gas_moles_per_second;
+                let products = flow.products_per_firing_event;
+                let burned_fuel_mass_kg_s = products.burned_fuel_moles
+                    * products.fuel_molar_mass_kg_per_mol
+                    * flow.firing_events_per_second;
+                let burned_fuel_lhv_power_w = burned_fuel_mass_kg_s
+                    * products.fuel.lower_heating_value_j_kg;
+                println!(
+                    "[MAIN_CAR] ДВС: {:.0} об/мин, передача {}, тяга на колесо {:.0} Н | T реакции {:.0} K, λ {:.3} | хим. мощность {:.1} кВт / LHV топлива {:.1} кВт | выхлоп {:.2} г/с, {:.0} K, {:.1} кПа | CO₂ {:.4}, H₂O {:.4}, H₂ {:.5}, CO {:.5}, NO {:.3e}, NO₂ {:.3e} моль/с",
+                    car.engine_rpm,
+                    car.engine_gear + 1,
+                    car.phys_params.engine_force,
+                    equilibrium_temperature_k,
+                    1.03 - 0.025 * f64::from(driving_input.throttle.abs().clamp(0.0, 1.0)),
+                    flow.chemical_power_w / 1_000.0,
+                    burned_fuel_lhv_power_w / 1_000.0,
+                    flow.total_exhaust_mass_kg_per_second * 1000.0,
+                    tailpipe_temperature_k,
+                    tailpipe_pressure_pa / 1_000.0,
+                    gases.carbon_dioxide,
+                    gases.water_vapor,
+                    gases.hydrogen,
+                    gases.carbon_monoxide,
+                    gases.nitric_oxide,
+                    gases.nitrogen_dioxide,
+                );
+            }
+        }
 
         // ДОБАВЛЕНО (реальная физика через Inertial): читаем РЕАЛЬНОЕ
         // состояние тела ПОСЛЕ `engine.update()` выше (там же честно
@@ -879,18 +1304,13 @@ fn run_loop(engine: &mut AlkashEngine, mut car: PlayerCar, garage_walls: Vec<Wal
 
                 car.cached_position = position;
                 car.cached_forward = forward;
+                car.cached_velocity_m_s = velocity;
                 car.cached_speed = velocity.dot(forward);
 
                 if mode == PlayerMode::Driving {
-                    // Визуальное качение колёс — из РЕАЛЬНОЙ продольной
-                    // скорости тела (не из кинематического `speed`, как
-                    // раньше в `car_sim::CarState`).
-                    if car.dims.wheel_radius > 1e-4 {
-                        car.wheel_spin += (car.cached_speed / car.dims.wheel_radius) * dt;
-                    }
                     for (i, &wheel) in car.wheel_entities.iter().enumerate() {
                         let steer_here = if i < 2 { car.phys_state.steer_angle } else { 0.0 };
-                        engine.set_entity_transform(wheel, car.wheel_local_positions[i], [car.wheel_spin, steer_here, 0.0]);
+                        engine.set_entity_transform(wheel, car.phys_state.wheel_visual_positions[i], [car.phys_state.wheel_rotation_angles[i], steer_here, 0.0]);
                     }
 
                     // Камера "от третьего лица" за машиной — за курс берём
@@ -928,8 +1348,14 @@ fn run_loop(engine: &mut AlkashEngine, mut car: PlayerCar, garage_walls: Vec<Wal
             );
             if let Some(stats) = engine.physics_stats() {
                 println!(
-                    "[PHYS-STATS] bodies={} active={} contacts={} pairs={}",
-                    stats.bodies_count, stats.active_bodies, stats.contacts_count, stats.pairs_count
+                    "[PHYS-STATS] bodies={} active={} contacts={} pairs={} | broad {:.3} ms, narrow {:.3} ms, solver {:.3} ms",
+                    stats.bodies_count,
+                    stats.active_bodies,
+                    stats.contacts_count,
+                    stats.pairs_count,
+                    stats.broad_phase_time_ms,
+                    stats.narrow_phase_time_ms,
+                    stats.solver_time_ms,
                 );
             }
             // ДОБАВЛЕНО (реальная физика машины через Inertial): позиция/

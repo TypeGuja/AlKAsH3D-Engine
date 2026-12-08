@@ -235,6 +235,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Временная поверхность для blockout-карт без рельефа: здания уже
+    // экспортированы на базовой отметке 30 м, но DEM/земли в прототипе нет.
+    // Без этой плоскости камера падала сквозь пустоту сразу после старта.
+    let has_real_terrain = map.from_map_dir && std::fs::read_to_string(
+        map.world.parent().unwrap_or(std::path::Path::new(".")).join("prototype.json")
+    ).map(|s| s.contains("\"terrain_included\": true")).unwrap_or(false);
+    if map.from_map_dir && !has_real_terrain {
+        let ground_mesh = engine.add_plane_textured(
+            1024.0, 1024.0, 16.0,
+            [0.24, 0.29, 0.22, 1.0], None, 0.96, 0.0,
+        );
+        engine.spawn_static_mesh(ground_mesh, [0.0, 30.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+        println!("[MAIN_TEST] Временная плоская земля включена на высоте 30 м (до появления DEM)");
+    }
+
     let walk = if map.from_map_dir { walk::WorldCollision::open(&map.world, &map.chunks) } else { None };
     run_loop(&mut engine, walk);
 
@@ -678,6 +693,7 @@ mod walk {
 
     pub struct WorldCollision {
         chunk_size: f32,
+        flat_fallback_y: Option<f32>,
         existing: HashSet<(i32, i32)>,
         loaded: HashMap<(i32, i32), Arc<ChunkTris>>,
         /// чанки, файл которых не прочитался — считаются пустыми, чтобы не ждать их вечно
@@ -697,6 +713,17 @@ mod walk {
                 }
             };
             let existing = world.chunks.iter().map(|c| (c.grid_x, c.grid_z)).collect();
+            // Прототип Самарской области пока не содержит DEM. Берём его
+            // документированную базовую отметку из prototype.json, чтобы
+            // пешеходная коллизия совпадала с временной видимой землёй.
+            let prototype = world_path.parent().unwrap_or(Path::new(".")).join("prototype.json");
+            let flat_fallback_y = std::fs::read_to_string(prototype).ok().and_then(|s| {
+                if s.contains("\"terrain_included\": false") {
+                    s.split("\"base_y_m_flat_provisional\":").nth(1)?
+                        .split(|c: char| !c.is_ascii_digit() && c != '.' && c != '-')
+                        .find(|v| !v.is_empty())?.parse::<f32>().ok()
+                } else { None }
+            });
             let (tx, req_rx) = channel::<(i32, i32)>();
             let (res_tx, rx) = channel();
             let dir: PathBuf = chunks_dir.to_path_buf();
@@ -708,7 +735,7 @@ mod walk {
                     }
                 }
             });
-            Some(Self { chunk_size: world.header.chunk_size, existing, loaded: HashMap::new(), failed: HashSet::new(), requested: HashSet::new(), tx, rx })
+            Some(Self { chunk_size: world.header.chunk_size, flat_fallback_y, existing, loaded: HashMap::new(), failed: HashSet::new(), requested: HashSet::new(), tx, rx })
         }
 
         fn chunk_of(&self, p: Vec3) -> (i32, i32) {
@@ -791,7 +818,7 @@ mod walk {
                     }
                 }
             });
-            best
+            best.or_else(|| self.flat_fallback_y.filter(|y| *y <= max_y + 1e-3))
         }
 
         /// Выталкивание тела (две сферы: у колен и у груди) из стен по горизонтали.
