@@ -100,6 +100,37 @@ pub struct LightStats {
     pub culling_time_ms: f32,
 }
 
+/// Результат физического шага из Inertial. Layout намеренно совпадает с
+/// `inertial::DischargeLampOutput`; FirstFires не вычисляет газ сам, он
+/// только переводит спектральную мощность в GPU-свет.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DischargeLampOutput {
+    pub rgb: [f32; 3],
+    pub line_power: [f32; 3],
+    /// Photopic luminous flux in lumens (legacy field name retained for ABI).
+    pub visible_intensity: f32,
+    pub radiant_power: f32,
+    pub electrical_power: f32,
+    pub arc_current: f32,
+    pub gas_temperature: f32,
+    pub flicker: f32,
+    pub ignited: i32,
+}
+
+/// Shared visual result for incandescent and LED lamp physics.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ElectricLampOutput {
+    pub rgb: [f32; 3],
+    /// Photopic luminous flux in lumens (legacy field name retained for ABI).
+    pub visible_intensity: f32,
+    pub radiant_power: f32,
+    pub electrical_power: f32,
+    pub current: f32,
+    pub temperature: f32,
+}
+
 /// API света для движка
 #[repr(C)]
 pub struct LightAPI {
@@ -176,6 +207,60 @@ impl InternalLight {
             params: [self.spot_angle, self.falloff, self.spot_inner_angle, self.shadow_hint],
         }
     }
+}
+
+/// Convert a lamp's photopic luminous flux to the point/spot intensity used
+/// by the renderer's inverse-square falloff. For spots, integrate the same
+/// smooth cone edge as the shader, assuming no additional IES profile.
+fn lamp_flux_to_candela(light: &InternalLight, flux_lm: f32) -> f32 {
+    if !flux_lm.is_finite() || flux_lm <= 0.0 {
+        return 0.0;
+    }
+    let solid_angle_sr = match light.light_type {
+        LightType::Point => 4.0 * std::f64::consts::PI,
+        LightType::Directional => {
+            // A directional light has no finite source solid angle. Preserve
+            // the legacy scalar behavior; dynamic physical lamps should use
+            // point or spot lights.
+            return flux_lm;
+        }
+        LightType::Spot => {
+            let outer = light.spot_angle as f64;
+            if !outer.is_finite() || outer <= 0.0 || outer >= std::f64::consts::FRAC_PI_2 {
+                return flux_lm / (4.0 * std::f64::consts::PI) as f32;
+            }
+            let inner = if light.spot_inner_angle.is_finite() {
+                (light.spot_inner_angle as f64).clamp(0.0, outer)
+            } else {
+                0.0
+            };
+            let cos_outer = outer.cos();
+            let cos_inner = inner.cos();
+            let span = 1.0 - cos_outer;
+            const SAMPLES: usize = 64;
+            let mut weighted_sum = 0.0;
+            for sample in 0..=SAMPLES {
+                let cosine = cos_outer + span * sample as f64 / SAMPLES as f64;
+                let edge = if (cos_inner - cos_outer).abs() <= 1.0e-12 {
+                    if cosine >= cos_inner { 1.0 } else { 0.0 }
+                } else {
+                    let t = ((cosine - cos_outer) / (cos_inner - cos_outer)).clamp(0.0, 1.0);
+                    t * t * (3.0 - 2.0 * t)
+                };
+                let weight = if sample == 0 || sample == SAMPLES {
+                    1.0
+                } else if sample % 2 == 0 {
+                    2.0
+                } else {
+                    4.0
+                };
+                weighted_sum += weight * edge;
+            }
+            let integral = span * weighted_sum / (3.0 * SAMPLES as f64);
+            (2.0 * std::f64::consts::PI * integral).max(1.0e-8)
+        }
+    };
+    (flux_lm as f64 / solid_angle_sr).clamp(0.0, f32::MAX as f64) as f32
 }
 
 /// Заявка лампы на ячейку сетки; `weight` — её свет на ближней точке ячейки.
@@ -371,6 +456,48 @@ impl LightState {
         // выгруженного instance плагина) — тихо игнорируем, как и
         // остальные функции этого ABI обходятся с невалидными id
         // (см. `remove_light`), а не паникуют/логируют на каждый кадр.
+    }
+
+    /// Применяет рассчитанный Inertial спектр к уже существующему источнику.
+    /// Цвет нормализуется отдельно от энергии: это не даёт белому свету
+    /// становиться ярче синего лишь из-за суммы RGB-компонент.
+    fn apply_discharge_output(&mut self, id: u32, output: &DischargeLampOutput) -> bool {
+        let Some(light) = self.lights.get_mut(id as usize) else { return false; };
+        if light.removed
+            || output.rgb.iter().any(|value| !value.is_finite() || *value < 0.0)
+            || !output.visible_intensity.is_finite()
+            || output.visible_intensity < 0.0
+        {
+            return false;
+        }
+        let energy = output.rgb[0].max(0.0) + output.rgb[1].max(0.0) + output.rgb[2].max(0.0);
+        if energy <= 1.0e-12 {
+            light.intensity = 0.0;
+            return true;
+        }
+        light.color = Vector3::new(output.rgb[0] / energy, output.rgb[1] / energy, output.rgb[2] / energy);
+        light.intensity = lamp_flux_to_candela(light, output.visible_intensity);
+        true
+    }
+
+    fn apply_electric_lamp_output(&mut self, id: u32, output: &ElectricLampOutput) -> bool {
+        let Some(light) = self.lights.get_mut(id as usize) else { return false; };
+        if light.removed
+            || output.rgb.iter().any(|value| !value.is_finite() || *value < 0.0)
+            || !output.visible_intensity.is_finite()
+            || output.visible_intensity < 0.0
+        {
+            return false;
+        }
+        let rgb = output.rgb.map(|v| v.max(0.0));
+        let energy = rgb.iter().sum::<f32>();
+        if energy <= 1.0e-12 {
+            light.intensity = 0.0;
+            return true;
+        }
+        light.color = Vector3::new(rgb[0] / energy, rgb[1] / energy, rgb[2] / energy);
+        light.intensity = lamp_flux_to_candela(light, output.visible_intensity);
+        true
     }
 
     // ИСПРАВЛЕНО: больше не используется в `cull()` — заменён на
@@ -709,6 +836,29 @@ extern "C" fn update_light(instance: *mut c_void, id: u32, light: *const GPULigh
     }
 }
 
+/// Точка соединения плагинов. Функция экспортирована отдельно от LightAPI,
+/// чтобы не менять размер общего ABI и не ломать уже собранные плагины.
+/// `instance` — экземпляр, возвращённый `PluginAPI::init`, `light_id` — ID
+/// из `add_light`, `output` — результат `inertial_step_discharge_lamp`.
+#[no_mangle]
+pub extern "C" fn firstfires_apply_discharge_output(instance: *mut c_void, light_id: u32, output: *const DischargeLampOutput) -> i32 {
+    if instance.is_null() || output.is_null() { return 0; }
+    let state = unsafe { &mut *(instance as *mut LightState) };
+    let output = unsafe { &*output };
+    i32::from(state.apply_discharge_output(light_id, output))
+}
+
+/// Applies an Inertial incandescent/LED result without changing LightAPI's
+/// stable layout. RGB is chromaticity; visible_intensity controls brightness.
+#[no_mangle]
+pub extern "C" fn firstfires_apply_electric_lamp_output(
+    instance: *mut c_void, light_id: u32, output: *const ElectricLampOutput,
+) -> i32 {
+    if instance.is_null() || output.is_null() { return 0; }
+    let state = unsafe { &mut *(instance as *mut LightState) };
+    i32::from(state.apply_electric_lamp_output(light_id, unsafe { &*output }))
+}
+
 extern "C" fn get_lights_count(instance: *mut c_void) -> u32 {
     if instance.is_null() { return 0; }
     unsafe {
@@ -1039,5 +1189,26 @@ mod grid_tests {
         st.add_light(&lamp(0.0, 0.0, 10.0, 5.0, 3.0));
         st.cull([0.0; 3], &vp, 0.016);
         assert_eq!(st.gpu_lights.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod discharge_tests {
+    use super::*;
+
+    #[test]
+    fn physical_output_changes_the_existing_gpu_light() {
+        let config = LightConfig { max_lights: 4, tile_size: 16, far_plane: 100.0, lod_distances: [10.0, 30.0, 100.0], grid_cell_size: 10.0 };
+        let mut state = LightState::new(&config);
+        let id = state.add_light(&GPULight {
+            position: [0.0, 2.0, 0.0, 0.0], color: [1.0, 1.0, 1.0, 1.0],
+            direction: [0.0, -1.0, 0.0, 8.0], params: [0.0; 4],
+        });
+        state.apply_discharge_output(id, &DischargeLampOutput {
+            rgb: [0.15, 0.55, 1.0], visible_intensity: 42.0, ignited: 1, ..Default::default()
+        });
+        let light = state.lights[id as usize].to_gpu();
+        assert!((light.color[3] - 42.0).abs() < f32::EPSILON);
+        assert!(light.color[2] > light.color[1] && light.color[1] > light.color[0]);
     }
 }
