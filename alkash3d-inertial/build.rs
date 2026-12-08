@@ -48,6 +48,15 @@ fn main() {
         "raycast.f90",
         // деформируемые тела: ни от кого не зависит
         "softbody.f90",
+        // Газоразрядные источники света: независим от rigid_body_mod и
+        // экспортирует C-совместимый шаг для FirstFires/движка.
+        "gas_discharge.f90",
+        "electric_lamps.f90",
+        "thermal_environment.f90",
+        "chemical_kinetics.f90",
+        // Cycle-level octane oxidation and exhaust species mass balance.
+        "fuel_combustion.f90",
+        "thermal_nox.f90",
     ];
 
     let mut object_files = Vec::new();
