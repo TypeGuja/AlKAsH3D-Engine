@@ -1,14 +1,14 @@
 // src/plugin/manager.rs
 //! Менеджер динамической загрузки плагинов
 
+use super::abi::*;
+use super::light_api::*;
+use super::physics_api::*;
+use super::scripting_api::*;
 use libloading::{Library, Symbol};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
-use super::abi::*;
-use super::physics_api::*;
-use super::light_api::*;
-use super::scripting_api::*;
 
 pub struct PluginManager {
     plugins: HashMap<String, LoadedPlugin>,
@@ -91,15 +91,21 @@ impl PluginManager {
     }
 
     /// Загрузить плагин из DLL
-    pub fn load_plugin(&mut self, path: &str, device_ptr: *mut c_void, config_ptr: *const c_void) -> Result<(), String> {
+    pub fn load_plugin(
+        &mut self,
+        path: &str,
+        device_ptr: *mut c_void,
+        config_ptr: *const c_void,
+    ) -> Result<(), String> {
         let path = Path::new(path);
         if !path.exists() {
             return Err(format!("Plugin not found: {}", path.display()));
         }
 
         unsafe {
-            let lib = load_library(path)
-                .map_err(|e| format!("Failed to load {}: {}", path.display(), describe_error(&e)))?;
+            let lib = load_library(path).map_err(|e| {
+                format!("Failed to load {}: {}", path.display(), describe_error(&e))
+            })?;
 
             // Получаем функцию get_plugin_api
             let get_api: Symbol<extern "C" fn() -> PluginAPI> = lib
@@ -110,7 +116,10 @@ impl PluginManager {
 
             // Проверяем версию
             if api.version != PLUGIN_API_VERSION {
-                return Err(format!("Plugin API version mismatch: {} != {}", api.version, PLUGIN_API_VERSION));
+                return Err(format!(
+                    "Plugin API version mismatch: {} != {}",
+                    api.version, PLUGIN_API_VERSION
+                ));
             }
 
             // Инициализируем плагин
@@ -165,11 +174,8 @@ impl PluginManager {
 
             println!("✅ Loaded {} plugin: {}", name, path.display());
 
-            self.plugins.insert(key, LoadedPlugin {
-                lib,
-                api,
-                instance,
-            });
+            self.plugins
+                .insert(key, LoadedPlugin { lib, api, instance });
 
             Ok(())
         }
@@ -215,6 +221,22 @@ impl PluginManager {
         let plugin_name = self.light_plugin.as_ref()?;
         let plugin = self.plugins.get(plugin_name)?;
         Some(plugin.instance)
+    }
+
+    /// Возвращает необязательный дополнительный экспорт физического плагина.
+    /// Такие функции не входят в общий PluginAPI, поэтому их появление не
+    /// меняет layout ABI уже собранных плагинов.
+    pub fn get_physics_export<T: Copy>(&self, symbol: &[u8]) -> Option<T> {
+        let plugin_name = self.physics_plugin.as_ref()?;
+        let plugin = self.plugins.get(plugin_name)?;
+        unsafe { plugin.lib.get::<T>(symbol).ok().map(|entry| *entry) }
+    }
+
+    /// Аналогично `get_physics_export`, но для FirstFires.
+    pub fn get_light_export<T: Copy>(&self, symbol: &[u8]) -> Option<T> {
+        let plugin_name = self.light_plugin.as_ref()?;
+        let plugin = self.plugins.get(plugin_name)?;
+        unsafe { plugin.lib.get::<T>(symbol).ok().map(|entry| *entry) }
     }
 
     /// ДОБАВЛЕНО (скриптинг — нативные C++/Rust плагины): в отличие от

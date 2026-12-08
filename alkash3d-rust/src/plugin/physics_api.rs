@@ -22,7 +22,10 @@ pub struct PhysicsBody {
     pub acceleration: [f32; 3],
     pub angular_velocity: [f32; 3],
     pub angular_acceleration: [f32; 3],
+    /// Масса тела в килограммах. У динамического тела должна быть больше нуля.
     pub mass: f32,
+    /// Обратная масса, 1/кг: для динамического тела должна совпадать с
+    /// `1.0 / mass`; для статического тела движок устанавливает ноль.
     pub inv_mass: f32,
     pub restitution: f32,
     pub friction: f32,
@@ -112,17 +115,17 @@ pub struct ConstraintDesc {
     pub body_b: i32,
     /// См. `joint_type` выше.
     pub joint_type: i32,
+    /// Смещения точки крепления от центра каждого тела в локальных координатах тела.
     pub anchor_a: [f32; 3],
     pub anchor_b: [f32; 3],
     /// Используется JOINT_HINGE/JOINT_SLIDER, игнорируется JOINT_BALL/
-    /// JOINT_FIXED. Мировые координаты — ось НЕ поворачивается вместе с
-    /// телом (см. то же ограничение у `anchor_a`/`anchor_b` в
-    /// `rigid_body.f90`/`constraint_c`).
+    /// JOINT_FIXED. Ось задаётся в мировых координатах при создании,
+    /// затем поворачивается вместе с соответствующим телом.
     pub axis_a: [f32; 3],
     pub axis_b: [f32; 3],
-    /// "Жёсткость" соединения (доля ошибки, устраняемая за итерацию
-    /// солвера). Типично 1.0; меньше — мягче, заметно больше 1.0может
-    /// вызывать колебания.
+    /// Коэффициент коррекции позиционной ошибки от 0 до 1. Значение 1.0
+    /// использует стандартный Baumgarte-фактор 0.2 за шаг; меньшее значение
+    /// делает соединение мягче. Значения выше 1.0 ограничиваются до 1.0.
     pub bias: f32,
     /// Порог суммарного линейного импульса ЗА ШАГ физики, после которого
     /// соединение ломается. `<= 0` — неразрушимо.
@@ -209,7 +212,7 @@ pub struct ConstraintInfo {
 
 /// API физического плагина
 #[repr(C)]
-#[derive(Clone, Copy)]  // <-- Добавлено
+#[derive(Clone, Copy)] // <-- Добавлено
 pub struct PhysicsAPI {
     // Управление телами
     pub add_body: extern "C" fn(instance: *mut c_void, body: *const PhysicsBody) -> i32,
@@ -257,7 +260,8 @@ pub struct PhysicsAPI {
     /// между ними `Vec` мог переаллоцироваться на другом потоке, оставляя
     /// указатель висячим при уже новом count. См. зеркальный комментарий
     /// в `alkash3d-inertial/src/lib.rs`.
-    pub get_broken_constraints: extern "C" fn(instance: *mut c_void, count_out: *mut i32) -> *const i32,
+    pub get_broken_constraints:
+        extern "C" fn(instance: *mut c_void, count_out: *mut i32) -> *const i32,
     pub get_broken_constraints_count: extern "C" fn(instance: *mut c_void) -> i32,
 
     // ДОБАВЛЕНО (Фаза 1 реальной физики): ЗЕРКАЛЬНО тем же 4 полям, в
@@ -276,10 +280,16 @@ pub struct PhysicsAPI {
     pub apply_impulse: extern "C" fn(instance: *mut c_void, id: i32, impulse: *const f32),
     /// Прямая перезапись линейной/угловой скорости (телепорт скорости).
     /// Будит тело. No-op для static/несуществующего id.
-    pub set_velocity: extern "C" fn(instance: *mut c_void, id: i32, linear: *const f32, angular: *const f32),
+    pub set_velocity:
+        extern "C" fn(instance: *mut c_void, id: i32, linear: *const f32, angular: *const f32),
     /// Прямая перезапись позиции/ориентации (телепорт), скорость НЕ
     /// трогает. Будит тело. No-op для static/несуществующего id.
-    pub set_transform: extern "C" fn(instance: *mut c_void, id: i32, position: *const f32, orientation: *const f32),
+    pub set_transform: extern "C" fn(
+        instance: *mut c_void,
+        id: i32,
+        position: *const f32,
+        orientation: *const f32,
+    ),
     // ДОБАВЛЕНО (код-ревью — статичный коллайдер-плоскость): строго в
     // конец, тот же append-only принцип, что и выше.
     /// Добавляет статичный полупространственный коллайдер (пол и т.п.).
@@ -296,7 +306,8 @@ pub struct PhysicsAPI {
     /// Прикладывает силу в точке `world_point` (не через центр масс) —
     /// рождает и линейное ускорение, и момент. Ключевая функция для
     /// честной подвески. Будит тело. No-op для static/несуществующего id.
-    pub apply_force_at_point: extern "C" fn(instance: *mut c_void, id: i32, force: *const f32, world_point: *const f32),
+    pub apply_force_at_point:
+        extern "C" fn(instance: *mut c_void, id: i32, force: *const f32, world_point: *const f32),
     // ДОБАВЛЕНО (полноценная физика — запрос луча против сцены): строго в
     // конец, ЗЕРКАЛЬНО тому же полю (в том же порядке), что дописано в
     // конец `PhysicsAPI` в `alkash3d-inertial/src/lib.rs`.
@@ -305,7 +316,13 @@ pub struct PhysicsAPI {
     /// плоскостями сцены. `direction` не обязан быть нормированным заранее.
     /// `exclude_body` — handle тела, которое нужно пропустить (`-1` — не
     /// исключать никого).
-    pub raycast: extern "C" fn(instance: *mut c_void, origin: *const f32, direction: *const f32, max_dist: f32, exclude_body: i32) -> RaycastHit,
+    pub raycast: extern "C" fn(
+        instance: *mut c_void,
+        origin: *const f32,
+        direction: *const f32,
+        max_dist: f32,
+        exclude_body: i32,
+    ) -> RaycastHit,
 }
 
 /// Статистика физики

@@ -69,7 +69,7 @@ pub struct LightGridEntry {
 
 /// API плагина Light Culling
 #[repr(C)]
-#[derive(Clone, Copy)]  // <-- Добавлено
+#[derive(Clone, Copy)] // <-- Добавлено
 pub struct LightAPI {
     // Управление источниками
     pub add_light: extern "C" fn(instance: *mut c_void, light: *const GPULight) -> u32,
@@ -78,7 +78,12 @@ pub struct LightAPI {
     pub get_lights_count: extern "C" fn(instance: *mut c_void) -> u32,
 
     // Culling
-    pub cull: extern "C" fn(instance: *mut c_void, camera_pos: *const f32, view_proj: *const f32, dt: f32),
+    pub cull: extern "C" fn(
+        instance: *mut c_void,
+        camera_pos: *const f32,
+        view_proj: *const f32,
+        dt: f32,
+    ),
 
     // Получение результатов для GPU
     pub get_gpu_lights: extern "C" fn(instance: *mut c_void) -> *const GPULight,

@@ -148,11 +148,13 @@ pub struct ScriptingAPI {
     /// передаётся движком по `*mut` (не `*const`), потому что плагин
     /// пишет в него результат (`out_position`/`out_rotation`/
     /// `position_changed`).
-    pub update_script: extern "C" fn(instance: *mut c_void, script_id: u32, ctx: *mut ScriptContext),
+    pub update_script:
+        extern "C" fn(instance: *mut c_void, script_id: u32, ctx: *mut ScriptContext),
     /// Доставляет одно событие конкретному прикреплению (см.
     /// `ScriptEventType`) — вызывается движком по факту события
     /// (столкновение, вход в зону и т.п.), НЕ каждый кадр.
-    pub dispatch_event: extern "C" fn(instance: *mut c_void, script_id: u32, event: *const ScriptEvent),
+    pub dispatch_event:
+        extern "C" fn(instance: *mut c_void, script_id: u32, event: *const ScriptEvent),
     /// Статистика — сколько прикреплений живо прямо сейчас в этом
     /// instance (для отладочного HUD/логов, как `get_stats` у
     /// физики/света).
@@ -178,5 +180,9 @@ pub struct ScriptingAPI {
     /// `script_type == 1` (Lua). Как и там, если понадобится вызывать это
     /// поле независимо от script_type — сначала поднять
     /// `PLUGIN_API_VERSION` и пересобрать все плагины.
-    pub create_script_with_source: extern "C" fn(instance: *mut c_void, entity_id: u64, source_path: *const std::os::raw::c_char) -> u32,
+    pub create_script_with_source: extern "C" fn(
+        instance: *mut c_void,
+        entity_id: u64,
+        source_path: *const std::os::raw::c_char,
+    ) -> u32,
 }
